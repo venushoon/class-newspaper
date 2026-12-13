@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
-  onSnapshot, query, where, writeBatch, getCountFromServer,
+  onSnapshot, query, where, writeBatch, getCountFromServer, limit,
   serverTimestamp, deleteField,
 } from 'firebase/firestore';
 import {
   db, initError, ensureAnonymousAuth, watchAuth, signInWithGoogle, signOutTeacher,
 } from './firebase.js';
 import QRCode from 'qrcode';
+import PaperList, {
+  parentLink, parentNoticeText, PublishedLinkBox, thumbOfArticles,
+} from './paper-list.jsx';
 import {
   makeRoomCode, todaySeoul, compressPhoto,
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
@@ -77,16 +80,7 @@ function urlParam(name) {
 const roomLink = (kind, code, issue) =>
   `${window.location.origin}${window.location.pathname}?${kind}=${code}`
   + (issue != null && issue !== '' ? `&issue=${issue}` : '');
-// 학부모용 발행신문 링크(?view=코드&issue=호수): 발행한 호만 열린다.
-const parentLink = (code, issue) => roomLink('view', code, issue);
-// 가정통신문에 붙여넣을 학부모 안내 문구.
-const parentNoticeText = (room, rec) => {
-  const link = parentLink(room.code, rec.issue);
-  return `[${room.name} 제${rec.issue}호 발행 안내]\n`
-    + `학부모님, 우리 반 신문 제${rec.issue}호가 발행됐어요. `
-    + `아래 링크를 누르면 코드 입력 없이 신문을 보실 수 있어요.\n${link}`;
-};
-// 현재 호 발행 공통 흐름: 기사 탭·지면 미리보기·지난 신문 탭이 함께 쓴다.
+// 현재 호 발행 공통 흐름: 신문 목록·기사 탭·지면 미리보기가 함께 쓴다.
 // 검토 중 기사 경고와 확인 창을 거치고, 발행 기록을 남긴 뒤 다음 호를 연다.
 // 취소·호수 오류면 null, 성공하면 { record, data }를 돌려준다.
 async function publishIssue(room, articles, showToast) {
@@ -116,34 +110,6 @@ async function publishIssue(room, articles, showToast) {
   };
   await write(doc(db, 'rooms', room.code), data);
   return { record, data };
-}
-// 발행 직후 학부모 링크 복사 패널(발행한 화면에 그대로 띄운다).
-function PublishedLinkBox({ room, record, showToast, onClose }) {
-  const copyText = async (text, label) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast(`${label}을(를) 복사했어요.`);
-    } catch {
-      showToast(`복사에 실패했어요. 직접 복사해 주세요: ${text}`);
-    }
-  };
-  return (
-    <div className="published-link-box no-print" role="status">
-      <strong>제{record.issue}호 발행 완료</strong>
-      <p className="hint">학부모용 발행신문 링크예요. 코드 입력 없이 이 호만 열려요.</p>
-      <p className="link-box">{parentLink(room.code, record.issue)}</p>
-      <div className="row wrap">
-        <button className="primary"
-          onClick={() => copyText(parentLink(room.code, record.issue), `제${record.issue}호 학부모용 링크`)}>
-          학부모용 링크 복사
-        </button>
-        <button onClick={() => copyText(parentNoticeText(room, record), '가정통신문 안내 문구')}>
-          가정통신문 문구 복사
-        </button>
-        <button onClick={onClose}>닫기</button>
-      </div>
-    </div>
-  );
 }
 // 인용구는 선택 옵션이다. "인용구 넣기"를 체크(useQuote=true)했을 때만
 // 입력란·미리보기·지면에 나오고, 자동 발췌도 그때만 한다.
@@ -1120,7 +1086,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [archiveCounts, setArchiveCounts] = useState({}); // 호수 -> 승인 기사 수
   const [codeEntry, setCodeEntry] = useState('');
   const [statusFilter, setStatusFilter] = useState('all'); // all|pending|approved|rejected
-  const [tab, setTab] = useState('articles'); // articles|settings|invite|archive|roster|ai|rooms
+  const [tab, setTab] = useState('papers'); // papers|articles|settings|invite|roster|ai|rooms
+  const [issueThumbs, setIssueThumbs] = useState({}); // 호수 -> 썸네일 재료
+  const [currentCounts, setCurrentCounts] = useState(null); // {total, approved, pending}
   const [settingsForm, setSettingsForm] = useState(null);
   const [qrUrl, setQrUrl] = useState('');
   const [lastPublished, setLastPublished] = useState(null); // {issue, date} 방금 발행한 호
@@ -1167,6 +1135,47 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     })).then((entries) => { if (alive) setArchiveCounts(Object.fromEntries(entries)); });
     return () => { alive = false; };
   }, [loggedIn, room?.code, publishedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 신문 목록 카드 재료: 호마다 대표 기사 몇 건만 읽어 1면 썸네일을 만들고,
+  // 발행 중 호의 기사 수는 집계 쿼리로 센다(본문·사진 전체를 읽지 않음).
+  useEffect(() => {
+    if (!loggedIn || tab !== 'papers' || !room?.code || !currentIssue) return;
+    let alive = true;
+    const col = collection(db, 'rooms', room.code, 'articles');
+    const fetchThumb = async (issue, published) => {
+      const approvedQuery = publishedEmpty && !published
+        ? query(col, where('status', '==', 'approved'), limit(8))
+        : query(col, where('issue', '==', String(issue)),
+            where('status', '==', 'approved'), limit(8));
+      let snap = await getDocs(approvedQuery);
+      if (snap.empty && !published) {
+        // 발행 중 호는 승인 기사가 아직 없어도 검토 중 기사로 1면을 보여 준다.
+        snap = await getDocs(publishedEmpty
+          ? query(col, limit(8))
+          : query(col, where('issue', '==', String(issue)), limit(8)));
+      }
+      return [String(issue),
+        thumbOfArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() })))];
+    };
+    Promise.all([
+      fetchThumb(currentIssue, false),
+      ...publishedIssues.map((r) => fetchThumb(r.issue, true)),
+    ]).then((entries) => { if (alive) setIssueThumbs(Object.fromEntries(entries)); })
+      .catch((e) => { if (alive) showToast(`신문 썸네일 불러오기 실패: ${e.message}`); });
+    const countOf = async (status) => {
+      const parts = [];
+      if (!publishedEmpty) parts.push(where('issue', '==', currentIssue));
+      if (status) parts.push(where('status', '==', status));
+      const snap = await getCountFromServer(query(col, ...parts));
+      return snap.data().count;
+    };
+    Promise.all([countOf(''), countOf('approved'), countOf('pending')])
+      .then(([total, approved, pending]) => {
+        if (alive) setCurrentCounts({ total, approved, pending });
+      })
+      .catch(() => { if (alive) setCurrentCounts(null); });
+    return () => { alive = false; };
+  }, [loggedIn, tab, room?.code, currentIssue, publishedEmpty, publishedKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 지난 신문 보기/PDF는 열 때 필요한 호수의 승인 기사만 읽는다.
   useEffect(() => {
@@ -1290,6 +1299,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const openIssueEdit = (issue) => {
     setEditing(null); setPolish(null); setArchive(null); setStatusFilter('all');
     setEditIssue(String(issue) === currentIssue ? null : String(issue));
+    setTab('articles');
   };
   const approvedCountOf = (issue) => archiveCounts[String(issue)] ?? '…';
   // 내 방 메뉴에서 방 전환: 현재 방 상태를 새 방으로 바꾸고 편집 상태를 비운다.
@@ -1298,7 +1308,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     setEditing(null); setPolish(null); setEditIssue(null);
     setStatusFilter('all'); setSettingsForm(null); setArticles([]);
     setArchive(intent?.archiveIssue ? String(intent.archiveIssue) : null);
-    setTab('articles');
+    setTab('papers');
     onLogin(code, data, intent);
     if (code !== room.code) showToast(`'${data.name}' 방으로 전환했어요.`);
   };
@@ -1383,7 +1393,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   };
 
   // 현재 호를 발행 기록으로 남기고 다음 호를 시작한다. 코드·명단은 그대로.
-  // 기사 탭·지난 신문 탭의 발행 버튼이 같은 흐름(publishIssue)을 쓴다.
+  // 신문 목록·기사 탭의 발행 버튼이 같은 흐름(publishIssue)을 쓴다.
   const publishNext = async () => {
     setBusy(true);
     try {
@@ -1393,6 +1403,51 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       setLastPublished(result.record);
       showToast(`제${result.record.issue}호를 발행했어요. 학부모용 링크를 복사해 보내세요.`);
     } catch (e) { showToast(`발행 실패: ${e.message}`); }
+    finally { setBusy(false); }
+  };
+
+  // 발행 완료 호 삭제: 그 호 기사(전 상태)와 발행 기록을 함께 지운다.
+  // 발행 중 호는 이 경로로 지울 수 없다(카드에 삭제 버튼이 없음).
+  const deletePublishedIssue = async (rec) => {
+    if (busy) return;
+    if (String(rec.issue) === currentIssue) {
+      showToast('발행 중인 호는 삭제할 수 없어요.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const col = collection(db, 'rooms', room.code, 'articles');
+      const issue = String(rec.issue);
+      const queries = [query(col, where('issue', '==', issue))];
+      if (validIssueInput(issue)) queries.push(query(col, where('issue', '==', Number(issue))));
+      const snaps = await Promise.all(queries.map((q) => getDocs(q)));
+      const docs = [...new Map(
+        snaps.flatMap((snap) => snap.docs).map((d) => [d.id, d])).values()];
+      if (!confirm(`제${issue}호를 삭제할까요?\n`
+        + `기사 ${docs.length}건과 발행 기록이 함께 지워지고 되돌릴 수 없어요. `
+        + '학부모용 발행신문 링크도 더 이상 열리지 않아요.')) return;
+      for (let i = 0; i < docs.length; i += 400) {
+        const batch = writeBatch(db);
+        docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
+      const nextPublished = publishedIssues.filter((r) => String(r.issue) !== issue);
+      await writeDoc(roomRef, { publishedIssues: nextPublished });
+      onRoomChange({ publishedIssues: nextPublished });
+      if (editIssue === issue) setEditIssue(null);
+      if (archive === issue) setArchive(null);
+      if (lastPublished && String(lastPublished.issue) === issue) setLastPublished(null);
+      setArchiveCounts((prev) => {
+        const next = { ...prev }; delete next[issue]; return next;
+      });
+      setIssueThumbs((prev) => {
+        const next = { ...prev }; delete next[issue]; return next;
+      });
+      setArchiveArticles((prev) => {
+        const next = { ...prev }; delete next[issue]; return next;
+      });
+      showToast(`제${issue}호를 삭제했어요.`);
+    } catch (e) { showToast(`제${rec.issue}호 삭제 실패: ${e.message}`); }
     finally { setBusy(false); }
   };
 
@@ -1553,8 +1608,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       <div className="teacher-shell">
       <aside className="teacher-menu no-print">
         <nav className="side-menu" role="tablist" aria-label="편집실 메뉴">
-          {[['articles', '기사'], ['settings', '신문 설정'], ['invite', '참여 안내'],
-            ['archive', '지난 신문'], ['roster', '명단'], ['ai', 'AI 설정'],
+          {[['papers', '신문 목록'], ['articles', '기사'], ['settings', '신문 설정'],
+            ['invite', '참여 안내'], ['roster', '명단'], ['ai', 'AI 설정'],
             ['rooms', '내 방']].map(([key, label]) => (
             <button key={key} type="button" role="tab" aria-selected={tab === key}
               className={tab === key ? 'on' : ''}
@@ -1787,51 +1842,19 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           </details>
         </section></main>
       )}
-      {tab === 'archive' && (
-        <main className="teacher-panel"><section className="card side-card archive-card">
-          <h3>발행과 지난 신문</h3>
-          <p className="hint">지금은 제{currentIssue}호를 만드는 중이에요. 발행하면 참여 코드와 명단은 그대로 두고 다음 호가 시작돼요.</p>
-          <button className="primary publish-btn"
-            disabled={busy || isPastEdit || counts.approved === 0} onClick={publishNext}>
-            제{currentIssue}호 발행하고 다음 호 시작
-          </button>
-          {isPastEdit
-            ? <p className="hint">지난호 편집 중에는 발행할 수 없어요. 제{currentIssue}호로 돌아간 뒤 발행해 주세요.</p>
-            : counts.approved === 0 && (
-              <p className="hint">승인된 기사가 있어야 발행할 수 있어요. 기사 탭에서 승인 도장을 먼저 찍어 주세요.</p>
-            )}
-          {lastPublished && (
-            <PublishedLinkBox room={room} record={lastPublished}
-              showToast={showToast} onClose={() => setLastPublished(null)} />
-          )}
-          {publishedIssues.length === 0
-            ? <p className="hint">아직 발행한 신문이 없어요. 첫 호를 발행하면 여기에 지난 신문이 쌓여요.</p>
-            : (
-              <ul className="archive-list">
-                {publishedIssues.map((r) => (
-                  <li key={r.issue}>
-                    <button onClick={() => setArchive(String(r.issue))}>
-                      제{r.issue}호 보기
-                    </button>
-                    <button className={isPastEdit && visibleIssue === String(r.issue) ? 'primary' : ''}
-                      onClick={() => openIssueEdit(r.issue)}>
-                      {isPastEdit && visibleIssue === String(r.issue) ? '편집 중' : '편집'}
-                    </button>
-                    <span className="hint">{r.date} · 기사 {approvedCountOf(r.issue)}건</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          <label className="check-row">
-            <input type="checkbox" checked={includeCurrent}
-              onChange={(e) => setIncludeCurrent(e.target.checked)} />
-            만드는 중인 제{currentIssue}호도 포함
-          </label>
-          <button className="big archive-all-btn" onClick={() => setArchive('all')}>
-            모든 신문 PDF로 보내기
-          </button>
-          <p className="hint">발행한 모든 호{includeCurrent ? '와 만드는 중인 호' : ''}를 순서대로 한 파일로 저장해요.</p>
-        </section></main>
+      {tab === 'papers' && (
+        <PaperList room={room} roomSettings={roomSettings}
+          currentIssue={currentIssue} publishedIssues={publishedIssues}
+          issueThumbs={issueThumbs} currentCounts={currentCounts}
+          approvedCountOf={approvedCountOf} isPastEdit={isPastEdit}
+          visibleIssue={visibleIssue} busy={busy}
+          countsApproved={counts.approved} lastPublished={lastPublished}
+          showToast={showToast} setLastPublished={setLastPublished}
+          publishNext={publishNext} openIssueEdit={openIssueEdit}
+          goPreview={goPreview} openSettings={openSettings}
+          copyText={copyText} deletePublishedIssue={deletePublishedIssue}
+          setArchive={setArchive} includeCurrent={includeCurrent}
+          setIncludeCurrent={setIncludeCurrent} />
       )}
       {tab === 'ai' && (
         <main className="teacher-panel"><section className="card side-card">
