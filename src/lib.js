@@ -1,16 +1,4 @@
-// 공용 도우미: 비밀번호 해시, 방 코드, 사진 압축, Gemini 다듬기, 날짜
-
-export async function sha256Hex(text) {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-// 선생님 비밀번호 해시. 방 코드가 솔트 역할을 한다.
-// 이 해시 자체가 쓰기 증명(teacherProof)으로 쓰이므로, 저장 위치는
-// 규칙에서 읽기 차단된 rooms/{code}/private/teacher 문서뿐이다.
-export function teacherHash(password, code) {
-  return sha256Hex(`class-newspaper:${code}:${password}`);
-}
+// 공용 도우미: 방 코드, 사진 압축, Gemini 다듬기, 날짜
 
 export function makeRoomCode(length = 8) {
   // 헷갈리는 0/1은 빼고 숫자 코드. 새 방은 8자리(기존 6자리 방도 입장 가능).
