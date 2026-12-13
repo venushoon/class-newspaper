@@ -519,3 +519,17 @@ input[type="file"] { font-size: 15px; padding: 10px; }
   .archive-sheets .sheet { margin-bottom: 0; break-after: page; page-break-after: always; }
   .archive-sheets .sheet:last-child { break-after: auto; page-break-after: auto; }
 }
+
+/* 지난호 편집 중 표시: 발행된 신문을 고치는 중임을 도장 빨강으로 분명히 */
+.past-edit-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  border: 2.5px solid var(--stamp); border-radius: 6px;
+  background: #fdf0ee; padding: 12px 16px; margin-bottom: 14px;
+}
+.past-edit-banner strong {
+  font-family: var(--display); font-size: 20px; color: var(--stamp);
+  white-space: nowrap;
+}
+.past-edit-banner span { flex: 1 1 220px; min-width: 0; font-size: 14px; line-height: 1.5; }
+.past-edit-banner button { border-color: var(--stamp); color: var(--stamp); font-weight: 700; }
+.archive-list li { flex-wrap: wrap; }
