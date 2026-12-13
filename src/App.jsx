@@ -48,6 +48,12 @@ function loadTeacherRooms() {
       : [];
   } catch { return []; }
 }
+function forgetTeacherRoom(code) {
+  try {
+    localStorage.setItem(TEACHER_ROOMS_KEY,
+      JSON.stringify(loadTeacherRooms().filter((r) => r.code !== code)));
+  } catch {}
+}
 function rememberTeacherRoom(code, name) {
   if (!code || !name) return;
   try {
@@ -91,10 +97,16 @@ function GoogleButton({ busy, onClick }) {
 
 // 내 방 목록: 구글 uid(ownerUid)로 조회한다. 규칙 재게시 전에는 rooms list가
 // 막혀 있어 실패하는데, 그때는 이 브라우저가 기억한 방으로 폴백한다.
-function MyRooms({ authUser, showToast, onEnter }) {
+// 방 카드에서 발행 목록(현재 호 + 발행 완료 호)을 보고, 방 정보 수정과
+// 잘못 만든 방 삭제까지 할 수 있다. 참여 코드(문서 ID)는 바꾸지 않는다.
+function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
   const [rooms, setRooms] = useState(null); // null=불러오는 중
   const [listError, setListError] = useState('');
   const [busyCode, setBusyCode] = useState('');
+  const [editingCode, setEditingCode] = useState('');
+  const [editForm, setEditForm] = useState(null);
+  const [deletingCode, setDeletingCode] = useState('');
+  const [confirmName, setConfirmName] = useState('');
   const uid = authUser?.uid;
 
   useEffect(() => {
@@ -104,7 +116,7 @@ function MyRooms({ authUser, showToast, onEnter }) {
       .then((snap) => {
         if (!alive) return;
         setRooms(snap.docs.map((d) => ({ code: d.id, ...d.data() }))
-          .sort((a, b) => String(b.createdAt?.seconds || 0).localeCompare(String(a.createdAt?.seconds || 0))));
+          .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)));
         setListError('');
       })
       .catch((e) => {
@@ -132,6 +144,69 @@ function MyRooms({ authUser, showToast, onEnter }) {
     finally { setBusyCode(''); }
   };
 
+  const startEdit = (r) => {
+    setDeletingCode(''); setConfirmName('');
+    setEditingCode(r.code);
+    setEditForm({
+      name: r.name || '', size: r.size || 'A3',
+      issue: String(r.issue || '1'), date: r.date || todaySeoul(),
+    });
+  };
+
+  const saveEdit = async (r) => {
+    const name = editForm.name.trim();
+    const issue = editForm.issue.trim();
+    if (!name || name.length > 40) { showToast('신문 이름은 1~40자로 입력해 주세요.'); return; }
+    if (!/^\d+$/.test(issue) || Number(issue) < 1) { showToast('호수는 1 이상의 숫자로 입력해 주세요.'); return; }
+    if (!editForm.date) { showToast('날짜를 골라 주세요.'); return; }
+    const data = { name, size: editForm.size, issue, date: editForm.date };
+    setBusyCode(r.code);
+    try {
+      await updateDoc(doc(db, 'rooms', r.code), data);
+      setRooms((list) => list.map((x) => (x.code === r.code ? { ...x, ...data } : x)));
+      rememberTeacherRoom(r.code, name);
+      setEditingCode(''); setEditForm(null);
+      showToast(`'${name}' 방 정보를 수정했어요.`);
+    } catch (e) {
+      showToast(e?.code === 'permission-denied'
+        ? '수정이 거부됐어요. 이 방의 주인 계정인지 확인해 주세요.'
+        : `방 정보 수정 실패: ${e.message}`);
+    } finally { setBusyCode(''); }
+  };
+
+  // 방 삭제: 기사(배치) → private 문서 → 방 문서 순서로 지운다.
+  // private 삭제는 규칙 재게시 전에는 거부될 수 있어, 실패해도 방 삭제는
+  // 계속한다(읽기 차단된 고아 문서만 남고 방·기사는 지워진다).
+  const deleteRoom = async (r) => {
+    if (confirmName.trim() !== r.name) return;
+    setBusyCode(r.code);
+    try {
+      const snap = await getDocs(collection(db, 'rooms', r.code, 'articles'));
+      for (let i = 0; i < snap.docs.length; i += 400) {
+        const batch = writeBatch(db);
+        snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
+      let privateLeft = false;
+      for (const id of ['teacher', 'claim']) {
+        try { await deleteDoc(doc(db, 'rooms', r.code, 'private', id)); }
+        catch (e) { if (e?.code === 'permission-denied') privateLeft = true; }
+      }
+      await deleteDoc(doc(db, 'rooms', r.code));
+      setRooms((list) => list.filter((x) => x.code !== r.code));
+      forgetTeacherRoom(r.code);
+      setDeletingCode(''); setConfirmName('');
+      onDeleted?.(r.code);
+      showToast(privateLeft
+        ? `'${r.name}' 방과 기사 ${snap.size}건을 지웠어요. (옛 비밀번호 문서는 규칙 재게시 후 완전히 지워져요.)`
+        : `'${r.name}' 방과 기사 ${snap.size}건을 지웠어요.`);
+    } catch (e) {
+      showToast(e?.code === 'permission-denied'
+        ? '삭제가 거부됐어요. 이 방의 주인 계정인지 확인해 주세요.'
+        : `방 삭제 실패: ${e.message}`);
+    } finally { setBusyCode(''); }
+  };
+
   const remembered = loadTeacherRooms().filter(
     (r) => !(rooms || []).some((x) => x.code === r.code));
   return (
@@ -142,13 +217,109 @@ function MyRooms({ authUser, showToast, onEnter }) {
       {rooms !== null && !listError && rooms.length === 0 && (
         <p className="hint">아직 만든 방이 없어요. 아래에서 새 신문 방을 만들어 주세요.</p>
       )}
-      {(rooms || []).map((r) => (
-        <button key={r.code} type="button" className="my-room-pick"
-          disabled={busyCode === r.code} onClick={() => onEnter(r.code, r)}>
-          <strong>{r.name}</strong>
-          <span>제{r.issue}호 · 참여 코드 {r.code}</span>
-        </button>
-      ))}
+      {(rooms || []).map((r) => {
+        const published = [...(r.publishedIssues || [])]
+          .sort((x, y) => Number(x.issue) - Number(y.issue));
+        const busy = busyCode === r.code;
+        return (
+          <div key={r.code} className="my-room-card">
+            <div className="my-room-head">
+              <strong>{r.name}</strong>
+              <span className="my-room-meta">
+                참여 코드 {r.code} · {r.size || 'A3'} · 학생 {(r.students || []).length}명
+              </span>
+            </div>
+            <p className="my-room-current">
+              지금 만드는 중: <strong>제{r.issue}호</strong>{r.date ? ` (${r.date})` : ''}
+            </p>
+            <div className="issue-list">
+              <span className="issue-list-label">발행한 신문</span>
+              {published.length === 0
+                ? <span className="hint">아직 없어요. 제{r.issue}호를 발행하면 여기에 쌓여요.</span>
+                : published.map((rec) => (
+                  <button key={rec.issue} type="button" className="issue-chip"
+                    disabled={busy}
+                    onClick={() => onEnter(r.code, r, { archiveIssue: String(rec.issue) })}>
+                    제{rec.issue}호{rec.date ? ` · ${rec.date}` : ''}
+                  </button>
+                ))}
+            </div>
+            <div className="my-room-actions">
+              <button type="button" className="primary" disabled={busy}
+                onClick={() => onEnter(r.code, r)}>편집실 열기</button>
+              <button type="button" disabled={busy}
+                onClick={() => (editingCode === r.code
+                  ? (setEditingCode(''), setEditForm(null)) : startEdit(r))}>
+                {editingCode === r.code ? '수정 닫기' : '방 정보 수정'}
+              </button>
+              <button type="button" className="danger" disabled={busy}
+                onClick={() => {
+                  setEditingCode(''); setEditForm(null); setConfirmName('');
+                  setDeletingCode(deletingCode === r.code ? '' : r.code);
+                }}>
+                {deletingCode === r.code ? '삭제 닫기' : '방 삭제'}
+              </button>
+            </div>
+            {editingCode === r.code && editForm && (
+              <div className="room-edit-form">
+                <label>신문 이름
+                  <input value={editForm.name} maxLength={40}
+                    onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
+                </label>
+                <div className="row room-edit-row">
+                  <label>현재 호수
+                    <input value={editForm.issue} inputMode="numeric"
+                      onChange={(e) => setEditForm({
+                        ...editForm, issue: e.target.value.replace(/\D/g, '').slice(0, 3),
+                      })} />
+                  </label>
+                  <label>날짜
+                    <input type="date" value={editForm.date}
+                      onChange={(e) => setEditForm({ ...editForm, date: e.target.value })} />
+                  </label>
+                  <label>지면 크기
+                    <select value={editForm.size}
+                      onChange={(e) => setEditForm({ ...editForm, size: e.target.value })}>
+                      <option value="A3">A3 벽신문</option>
+                      <option value="A4">A4</option>
+                    </select>
+                  </label>
+                </div>
+                <p className="hint">
+                  참여 코드 {r.code}는 바뀌지 않아요.
+                  호수를 바꾸면 학생 제출이 그 호수로 들어가니, 발행한 호와 겹치지 않게 해 주세요.
+                </p>
+                <div className="my-room-actions">
+                  <button type="button" className="primary" disabled={busy}
+                    onClick={() => saveEdit(r)}>수정 저장</button>
+                  <button type="button" disabled={busy}
+                    onClick={() => { setEditingCode(''); setEditForm(null); }}>취소</button>
+                </div>
+              </div>
+            )}
+            {deletingCode === r.code && (
+              <div className="room-delete-form">
+                <p>
+                  <strong>'{r.name}'</strong> 방을 지우면 발행한 신문 {published.length}호와
+                  모든 기사가 함께 사라지고 되돌릴 수 없어요.
+                </p>
+                <label>확인하려면 신문 이름을 그대로 입력해 주세요
+                  <input value={confirmName} placeholder={r.name}
+                    onChange={(e) => setConfirmName(e.target.value)} />
+                </label>
+                <div className="my-room-actions">
+                  <button type="button" className="danger" disabled={busy || confirmName.trim() !== r.name}
+                    onClick={() => deleteRoom(r)}>
+                    {busy ? '지우는 중…' : '방과 기사 모두 삭제'}
+                  </button>
+                  <button type="button" disabled={busy}
+                    onClick={() => { setDeletingCode(''); setConfirmName(''); }}>취소</button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
       {remembered.length > 0 && (
         <>
           <p className="hint">이 브라우저가 기억한 방</p>
@@ -221,6 +392,8 @@ export default function App() {
   const [studentName, setStudentName] = useState(session.get('student'));
   const [authUser, setAuthUser] = useState(null);
   const [toast, setToast] = useState('');
+  // 방 목록에서 발행한 호를 눌러 들어오면 그 호 지면을 바로 연다.
+  const [teacherIntent, setTeacherIntent] = useState(null); // {code, archiveIssue, nonce}
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
 
   // 로그인 상태를 구독한다. 처음에는 학생용 익명 세션을 만들고,
@@ -250,9 +423,18 @@ export default function App() {
     }, () => {});
   }, [roomCode]);
 
-  const enterRoom = (code, data) => {
+  const enterRoom = (code, data, intent) => {
     session.set('code', code);
     setRoom({ code, ...data });
+    setTeacherIntent(intent?.archiveIssue
+      ? { code, archiveIssue: intent.archiveIssue, nonce: Date.now() }
+      : null);
+  };
+
+  // 목록에서 방을 지우면 열려 있던 방 상태도 비운다.
+  const handleRoomDeleted = (code) => {
+    if (room?.code === code) { setRoom(null); session.set('code', ''); }
+    setTeacherIntent((t) => (t?.code === code ? null : t));
   };
 
   if (!db) {
@@ -294,8 +476,8 @@ export default function App() {
       {view === 'home' && (
         <Home
           authUser={authUser}
-          onRoomReady={(code, data) => {
-            enterRoom(code, data);
+          onRoomReady={(code, data, intent) => {
+            enterRoom(code, data, intent);
             rememberTeacherRoom(code, data.name);
             setView('teacher');
           }}
@@ -305,6 +487,7 @@ export default function App() {
             setView('write');
           }}
           showToast={showToast}
+          onRoomDeleted={handleRoomDeleted}
         />
       )}
       {view === 'write' && room && (
@@ -314,11 +497,15 @@ export default function App() {
       )}
       {view === 'teacher' && (
         <Teacher
+          key={teacherIntent ? `${teacherIntent.code}-${teacherIntent.nonce}` : 'teacher'}
           room={room} authUser={authUser}
-          onLogin={(code, data) => {
+          initialArchive={teacherIntent?.code === room?.code
+            ? teacherIntent.archiveIssue : null}
+          onLogin={(code, data, intent) => {
             rememberTeacherRoom(code, data.name);
-            enterRoom(code, data);
+            enterRoom(code, data, intent);
           }}
+          onRoomDeleted={handleRoomDeleted}
           onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
           showToast={showToast}
           goPreview={() => setView('preview')}
@@ -332,7 +519,7 @@ export default function App() {
 }
 
 /* ---------------- 시작 화면 ---------------- */
-function Home({ authUser, onRoomReady, onStudentReady, showToast }) {
+function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted }) {
   const [form, setForm] = useState({
     name: '우리반 신문', issue: '1', date: todaySeoul(), size: 'A3',
   });
@@ -425,7 +612,7 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast }) {
               <span>{authUser.displayName || '선생님'} · {authUser.email}</span>
               <button type="button" disabled={busy} onClick={googleLogout}>로그아웃</button>
             </div>
-            <MyRooms authUser={authUser} showToast={showToast} onEnter={onRoomReady} />
+            <MyRooms authUser={authUser} showToast={showToast} onEnter={onRoomReady} onDeleted={onRoomDeleted} />
             <h3>새 신문 방 만들기</h3>
             <label>신문 이름<input value={form.name} onChange={set('name')} /></label>
             <div className="row">
@@ -630,7 +817,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
 }
 
 /* ---------------- 선생님 편집 ---------------- */
-function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview }) {
+function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, initialArchive, onRoomDeleted }) {
   const [articles, setArticles] = useState([]);
   const [studentsText, setStudentsText] = useState('');
   const [geminiKey, setGeminiKeyState] = useState(getGeminiKey());
@@ -639,7 +826,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview }
   const [busy, setBusy] = useState(false);
   const [newStudent, setNewStudent] = useState('');
   const [editingStudent, setEditingStudent] = useState(null); // {idx, value}
-  const [archive, setArchive] = useState(null); // null | 'all' | 호수 문자열
+  const [archive, setArchive] = useState(initialArchive || null); // null | 'all' | 호수 문자열
   const [archiveSize, setArchiveSize] = useState(null);
   const [includeCurrent, setIncludeCurrent] = useState(true);
   const [editIssue, setEditIssue] = useState(null); // null=현재 호, 문자열=지난호 편집 중
@@ -769,7 +956,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview }
               <span>{authUser.displayName || '선생님'} · {authUser.email}</span>
               <button type="button" disabled={busy} onClick={googleLogout}>로그아웃</button>
             </div>
-            <MyRooms authUser={authUser} showToast={showToast} onEnter={onLogin} />
+            <MyRooms authUser={authUser} showToast={showToast} onEnter={onLogin} onDeleted={onRoomDeleted} />
             <div className="code-entry">
               <label>방 코드로 입장
                 <div className="row">
