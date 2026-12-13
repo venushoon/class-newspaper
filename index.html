@@ -16,13 +16,20 @@
     <link rel="stylesheet" crossorigin href="/class-newspaper/assets/index-ByaviDHE.css">
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main id="boot-loading" style="max-width:460px;margin:60px auto;padding:28px 24px;
+        background:#fffef7;border-radius:3px;font-family:sans-serif;line-height:1.7">
+        <h2>신문을 불러오는 중이에요…</h2>
+        <p>학교 와이파이가 느리면 조금 걸릴 수 있어요. 잠시만 기다려 주세요.</p>
+      </main>
+    </div>
     <script>
-      // 배포 직후 옛 캐시가 사라진 번들을 불러오면 빈 화면만 남는다.
-      // 일정 시간 뒤에도 앱이 안 뜨면 새로고침 안내를 보여 준다.
+      // 배포 직후 옛 캐시가 사라진 번들을 불러오면 로딩 화면만 남는다.
+      // 느린 회선에서 정상 로딩 중에 안내가 뜨지 않게 넉넉히 기다린 뒤,
+      // 그래도 앱이 안 뜨면 새로고침 안내를 보여 준다.
       window.setTimeout(function () {
         var root = document.getElementById('root');
-        if (root && root.childElementCount === 0) {
+        if (root && document.getElementById('boot-loading')) {
           root.innerHTML =
             '<main style="max-width:460px;margin:60px auto;padding:28px 24px;' +
             'background:#fffef7;border-radius:3px;font-family:sans-serif;line-height:1.7">' +
@@ -32,7 +39,7 @@
             '<button onclick="location.reload()" style="font-size:17px;padding:10px 22px;' +
             'cursor:pointer">새로고침하기</button></main>';
         }
-      }, 8000);
+      }, 20000);
     </script>
   </body>
 </html>
