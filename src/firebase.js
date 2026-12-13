@@ -53,8 +53,25 @@ export function watchAuth(callback) {
 
 // 학생 제출·입장용 익명 uid 확보. 이미 로그인(구글/익명) 상태면 그 uid를 쓴다.
 // 콘솔에서 익명 로그인을 아직 켜지 않았으면 null을 돌려준다.
+// 주의: 페이지 로드 직후에는 저장된 구글 세션 복원이 끝나기 전이라
+// currentUser가 잠깐 null일 수 있다. 그때 익명 로그인을 하면 구글 세션을
+// 덮어써 선생님이 로그아웃된 것처럼 보이므로, 첫 인증 상태가 확정될
+// 때까지 기다린 뒤에만 익명 로그인을 한다.
+let authReady = null;
+function waitAuthReady() {
+  if (!auth) return Promise.resolve(null);
+  if (!authReady) {
+    authReady = new Promise((resolve) => {
+      const unsub = onAuthStateChanged(auth, (user) => { unsub(); resolve(user); },
+        () => { unsub(); resolve(null); });
+    });
+  }
+  return authReady;
+}
+
 export async function ensureAnonymousAuth() {
   if (!auth) return null;
+  await waitAuthReady();
   if (auth.currentUser) return auth.currentUser.uid;
   try {
     const cred = await signInAnonymously(auth);
