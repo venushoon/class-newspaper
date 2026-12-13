@@ -67,11 +67,11 @@ service cloud.firestore {
         || (v is int && v >= 1 && v <= 999);
     }
     // 학생 제출 검증: 허용 필드만, 길이 제한, 현재 호수와 일치.
-    // 앱 제출 필드(type/title/subtitle/body/quote/photo/photoCaption/author/
-    // status/issue/order/createdAt)와 정확히 맞춘 목록이다. quote(인용구)는
-    // 선택 입력이라 필수 목록에는 없다.
+    // 앱 제출 필드(type/title/subtitle/body/useQuote/quote/photo/photoCaption/
+    // author/status/issue/order/createdAt)와 정확히 맞춘 목록이다.
+    // 인용구는 선택 옵션이라 useQuote(체크 여부)와 quote 모두 필수 목록에는 없다.
     function validSubmission(code, d) {
-      return d.keys().hasOnly(['type', 'title', 'subtitle', 'body', 'quote',
+      return d.keys().hasOnly(['type', 'title', 'subtitle', 'body', 'useQuote', 'quote',
           'photo', 'photoCaption', 'author', 'status', 'issue', 'order', 'createdAt'])
         && d.keys().hasAll(['type', 'title', 'body', 'author', 'status',
           'issue', 'order', 'createdAt'])
@@ -79,6 +79,7 @@ service cloud.firestore {
         && d.title is string && d.title.size() > 0 && d.title.size() <= 60
         && d.get('subtitle', '') is string && d.get('subtitle', '').size() <= 80
         && d.body is string && d.body.size() >= 10 && d.body.size() <= 5000
+        && d.get('useQuote', false) is bool
         && d.get('quote', '') is string && d.get('quote', '').size() <= 120
         && d.get('photoCaption', '') is string
         && d.get('photoCaption', '').size() <= 60
@@ -100,6 +101,7 @@ service cloud.firestore {
         && (!('title' in d) || (d.title is string && d.title.size() <= 200))
         && (!('subtitle' in d) || (d.subtitle is string && d.subtitle.size() <= 200))
         && (!('body' in d) || (d.body is string && d.body.size() <= 10000))
+        && (!('useQuote' in d) || d.useQuote is bool)
         && (!('quote' in d) || (d.quote is string && d.quote.size() <= 120))
         && (!('photoCaption' in d)
           || (d.photoCaption is string && d.photoCaption.size() <= 200))
