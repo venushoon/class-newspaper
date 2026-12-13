@@ -245,27 +245,8 @@ textarea { line-height: 1.65; resize: vertical; }
 .lead-article figure img { max-height: 380px; }
 .sheet figcaption { font-size: 12.5px; color: #444; padding-top: 5px; font-family: var(--body); }
 .columns { columns: 2; column-gap: 30px; column-rule: 1px solid #bbb; }
-.general-article, .headline-corner { break-inside: avoid; margin-bottom: 20px; }
+.general-article { break-inside: avoid; margin-bottom: 20px; }
 .general-article h3 { font-size: 22px; font-weight: 900; line-height: 1.3; margin: 8px 0 4px; }
-.headline-corner {
-  background: #eef3ec; border: 2px solid var(--board); outline: 1px solid var(--board);
-  outline-offset: 3px; padding: 16px; margin: 4px;
-}
-.headline-corner h3 {
-  margin: 0 0 12px; font-size: 19px; font-weight: 900;
-  border-bottom: 2px solid var(--board); padding-bottom: 8px;
-}
-.headline-item { margin-bottom: 14px; }
-.headline-item p { line-height: 1.65; margin: 6px 0; }
-.corner-source { font-size: 11.5px; color: #555; font-family: var(--body); }
-.shorts-strip { border-top: 3px double #141414; margin-top: 10px; padding-top: 12px; }
-.shorts-strip h3 { margin: 0 0 12px; font-size: 18px; font-weight: 900; letter-spacing: 4px; }
-.shorts-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
-.shorts-grid p { line-height: 1.65; margin: 5px 0; }
-.sheet-footer {
-  text-align: center; font-size: 12.5px; color: #444; font-family: var(--body);
-  border-top: 1.5px solid #141414; margin-top: 20px; padding-top: 9px;
-}
 .empty-sheet { text-align: center; color: #666; padding: 44px 0; font-family: var(--body); }
 
 
@@ -419,6 +400,68 @@ textarea { line-height: 1.65; resize: vertical; }
   .count-chips { margin-left: 0; }
 }
 
+
+/* ============================================================
+   사소한 깨짐 방지: 글자 세로 깨짐·넘침·정렬 (실화면 피드백)
+   ============================================================ */
+body { word-break: keep-all; overflow-x: hidden; }
+button { white-space: nowrap; flex: 0 0 auto; }
+input, select, textarea { min-width: 0; max-width: 100%; }
+.row label { min-width: 0; }
+.row > input { flex: 1 1 auto; min-width: 0; }
+img { max-width: 100%; }
+.topbar h1 { white-space: nowrap; }
+.room-chip { max-width: 100%; }
+.big-code { white-space: nowrap; }
+.steps li, .count-chip, .badge, .role-tag { white-space: nowrap; }
+.body-preview, .sheet p, .subtitle { overflow-wrap: break-word; }
+
+/* 참여 코드 + 방 찾기 한 줄: 입력칸이 줄고 버튼은 안 깨지게 */
+.role-student .row, .teacher-login .row { flex-wrap: nowrap; }
+.role-student .code-input { flex: 1 1 auto; }
+.role-student .row button { align-self: stretch; }
+
+/* 지면 도구줄: 라벨/셀렉트/버튼 높이 맞춤 + 안내문 줄바꿈 */
+.preview-tools {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px;
+}
+.preview-tools label { display: block; }
+.preview-tools select {
+  height: 50px; padding: 0 40px 0 14px; margin-top: 6px;
+  font-size: 17px; font-weight: 700; width: auto; min-width: 170px;
+}
+.preview-tools .primary { height: 50px; padding: 0 24px; font-size: 17px; }
+.preview-tools .hint { flex: 1 1 240px; min-width: 0; padding-bottom: 6px; }
+
+/* 홈 선생님 카드 3칸(호수·날짜·크기): 좁으면 줄바꿈 */
+.role-teacher .row { flex-wrap: wrap; }
+.role-teacher .row label { flex: 1 1 118px; }
+
+/* 검토 액션·다듬기/수정 버튼줄 줄바꿈 허용 */
+.polish-box .row, .edit-box .row { flex-wrap: wrap; }
+
+/* 파일 입력칸 넘침 방지 */
+input[type="file"] { font-size: 15px; padding: 10px; }
+
+@media (max-width: 640px) {
+  .page { padding: 14px 12px 40px; }
+  .topbar h1 { font-size: 26px; }
+  .topbar nav button { font-size: 17px; padding: 4px 10px; }
+  .code-input { font-size: 26px; letter-spacing: 6px; }
+  .preview-tools select { min-width: 150px; }
+  .preview-tools .hint { flex-basis: 100%; padding-bottom: 0; }
+  .sheet { padding: 20px 16px; }
+  .masthead h1 { font-size: 38px; letter-spacing: 3px; }
+  .sheet.a4 .masthead h1 { font-size: 32px; }
+  .masthead-meta { flex-wrap: wrap; gap: 4px 12px; justify-content: center; }
+  .lead-article h2 { font-size: 27px; }
+  .columns { columns: 1; }
+  .shorts-grid { grid-template-columns: 1fr; }
+  .card { padding: 22px 16px 18px; }
+  .step-card { padding: 20px 16px; }
+  .article-head { gap: 8px; }
+}
+
 :focus-visible { outline: 3px solid var(--pencil); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
@@ -429,5 +472,5 @@ textarea { line-height: 1.65; resize: vertical; }
   .no-print, .topbar, .toast { display: none !important; }
   .page { max-width: none; padding: 0; }
   .sheet { box-shadow: none; max-width: none; padding: 0; }
-  .kicker, .headline-corner { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .kicker { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
