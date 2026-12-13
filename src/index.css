@@ -742,3 +742,157 @@ button.big { white-space: normal; line-height: 1.3; overflow-wrap: break-word; }
 .room-edit-row input, .room-edit-row select { width: 100%; min-width: 0; }
 .room-delete-form p { margin: 0 0 8px; font-size: 14.5px; overflow-wrap: anywhere; }
 .room-delete-form input { width: 100%; min-width: 0; }
+
+/* ============================================================
+   교사 탭(기사·신문 설정·참여 안내) · 기사 접수 토글
+   ============================================================ */
+.teacher-tabs {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+  margin-bottom: 20px;
+}
+.tab-bar {
+  display: flex; flex-wrap: wrap; gap: 0;
+  background: var(--paper); border: 2px solid var(--ink); border-radius: 8px;
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, .30); overflow: hidden;
+}
+.tab-bar button {
+  border: none; border-radius: 0; box-shadow: none; background: transparent;
+  font-family: var(--display); font-weight: 700; font-size: 20px;
+  padding: 10px 26px; color: var(--muted);
+}
+.tab-bar button:hover:not(:disabled) { transform: none; box-shadow: none; color: var(--ink); }
+.tab-bar button.on {
+  background: var(--ink); color: var(--chalk);
+  box-shadow: inset 0 -4px 0 var(--pencil);
+}
+.accepting-toggle {
+  display: flex; align-items: center; gap: 12px; margin-left: auto;
+  background: var(--paper); border: 2px solid var(--ink); border-radius: 999px;
+  padding: 7px 18px 7px 8px; box-shadow: 4px 4px 0 rgba(0, 0, 0, .30);
+}
+.accepting-toggle strong { font-size: 16px; white-space: nowrap; }
+.switch {
+  width: 58px; height: 32px; padding: 3px; flex: 0 0 auto;
+  border-radius: 999px; background: #cfd8cf; box-shadow: none;
+  display: flex; align-items: center;
+}
+.switch:hover:not(:disabled) { transform: none; box-shadow: none; }
+.switch .switch-knob {
+  width: 24px; height: 24px; border-radius: 50%;
+  background: #fff; border: 2px solid var(--ink);
+  transition: transform .15s;
+}
+.switch.on { background: var(--board); }
+.switch.on .switch-knob { transform: translateX(26px); }
+
+/* 신문 설정 */
+.settings-card, .invite-card { max-width: 760px; margin: 0 auto 22px; }
+.settings-grid {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px 22px;
+}
+.label-note { font-weight: 400; font-size: 13px; color: var(--muted); }
+.style-cards {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px;
+}
+.style-card {
+  display: grid; gap: 4px; justify-items: center; text-align: center;
+  padding: 18px 10px 14px; border-radius: 10px; background: #fff;
+  box-shadow: none; white-space: normal;
+}
+.style-card strong { font-size: 27px; line-height: 1.2; }
+.style-card span { font-size: 14px; color: var(--muted); }
+.style-card.style-classic strong { font-family: var(--serif); font-weight: 900; }
+.style-card.style-modern strong { font-family: var(--body); font-weight: 900; letter-spacing: -1px; }
+.style-card.style-times strong {
+  font-family: "UnifrakturMaguntia", var(--serif); font-weight: 400; font-size: 32px;
+}
+.style-card.on {
+  border: 3px solid var(--ink); background: #fff6d8;
+  box-shadow: 3px 3px 0 var(--ink);
+}
+.segmented {
+  display: flex; border: 2px solid var(--ink); border-radius: 8px;
+  overflow: hidden; background: #fff;
+}
+.segmented button {
+  flex: 1 1 0; border: none; border-radius: 0; box-shadow: none;
+  background: transparent; padding: 12px 8px; font-weight: 700; font-size: 16px;
+}
+.segmented button:hover:not(:disabled) { transform: none; box-shadow: none; }
+.segmented button.on { background: var(--ink); color: var(--chalk); }
+
+/* 참여 안내 */
+.invite-card { text-align: center; }
+.invite-card h2 { text-align: left; }
+.invite-card h3 { text-align: left; }
+.invite-qr { width: min(340px, 80vw); height: auto; display: block; margin: 8px auto; }
+.invite-code-line { font-size: 19px; line-height: 1.6; overflow-wrap: break-word; }
+.invite-code-line .big-code { font-size: 40px; }
+.link-box {
+  text-align: left; overflow-wrap: anywhere; word-break: break-all;
+  background: #f4f1e4; border: 1.5px dashed #b9ac7d; border-radius: 6px;
+  padding: 12px 14px; font-size: 15px; line-height: 1.55;
+}
+.invite-card .primary { width: 100%; }
+.invite-card .hint { text-align: left; margin-top: 18px; }
+
+/* 학생 마감 안내 */
+.closed-notice {
+  max-width: 880px; margin: 0 auto 14px; padding: 14px 18px;
+  border: 2.5px solid var(--stamp); border-radius: 8px; background: #fdf0ee;
+  font-size: 17px; line-height: 1.6; text-align: left;
+}
+
+/* ============================================================
+   지면 스타일 · 컬러/흑백 · 언어 · A2
+   ============================================================ */
+.sheet.a2 { max-width: 980px; font-size: 16px; min-height: 1380px; }
+.sheet.a2 .masthead h1 { font-size: 68px; }
+.sheet.a2 .lead-article h2 { font-size: 42px; }
+.masthead-publisher {
+  margin: 0 0 10px; font-family: var(--body); font-size: 13.5px; color: #333;
+  overflow-wrap: break-word;
+}
+/* 모던: 고딕 제목 */
+.sheet.style-modern { font-family: var(--body); }
+.sheet.style-modern .masthead h1,
+.sheet.style-modern .lead-article h2,
+.sheet.style-modern .general-article h3,
+.sheet.style-modern .page-header strong {
+  font-family: var(--body); font-weight: 900; letter-spacing: -1.5px;
+}
+.sheet.style-modern .body-text { text-align: left; }
+/* Times: 블랙레터 제호 */
+.sheet.style-times .masthead h1 {
+  font-family: "UnifrakturMaguntia", var(--serif);
+  font-weight: 400; letter-spacing: 1px;
+}
+.sheet.style-times .page-header strong {
+  font-family: "UnifrakturMaguntia", var(--serif); font-weight: 400; font-size: 24px;
+}
+/* 흑백: 지면 전체 회색조(사진 포함), 인쇄에서도 유지 */
+.sheet.mono { filter: grayscale(1); }
+.sheet.mono .kicker { background: #333; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.sheet.lang-en .masthead h1 { letter-spacing: 2px; }
+/* 편집장의 말: 마지막 면 하단 */
+.editor-note {
+  border-top: 2px solid #141414; margin-top: 22px; padding-top: 14px;
+}
+.editor-note h3 { margin: 0 0 10px; font-size: 19px; letter-spacing: 2px; }
+.editor-note p { line-height: 1.8; margin: 6px 0; overflow-wrap: break-word; }
+.editor-note-sign { text-align: right; font-family: var(--body); font-size: 13px; color: #444; }
+
+@media (max-width: 640px) {
+  .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .style-cards { grid-template-columns: minmax(0, 1fr); }
+  .accepting-toggle { margin-left: 0; }
+  .tab-bar button { padding: 10px 16px; font-size: 18px; }
+  .sheet.a2 { min-height: 0; }
+  .sheet.a2 .masthead h1 { font-size: 42px; }
+  .sheet.a2 .lead-article h2 { font-size: 30px; }
+}
+@media print {
+  .sheet.a2 { min-height: 0; }
+  .teacher-tabs { display: none !important; }
+}
