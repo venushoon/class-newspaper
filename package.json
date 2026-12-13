@@ -1,0 +1,1 @@
+{"dependencies":{"firebase":"^12.16.0","react":"^19.2.7","react-dom":"^19.2.7"},"devDependencies":{"@vitejs/plugin-react":"^6.0.3","vite":"^8.1.1"},"name":"class-newspaper","private":true,"scripts":{"build":"vite build","dev":"vite","preview":"vite preview"},"type":"module","version":"0.1.0"}

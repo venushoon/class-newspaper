@@ -1,0 +1,712 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  collection, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc,
+  onSnapshot, query, orderBy, deleteField, serverTimestamp,
+} from 'firebase/firestore';
+import { db, initError } from './firebase.js';
+import {
+  teacherHash, makeRoomCode, todaySeoul, compressPhoto,
+  getGeminiKey, setGeminiKey, polishWithGemini,
+} from './lib.js';
+
+const ARTICLE_TYPES = ['학급 소식', '인터뷰', '헤드라인 읽고 쓰기', '자유 기사'];
+const SENTENCE_STARTERS = [
+  '오늘 우리 반에서는 ', '가장 기억에 남는 것은 ', '친구들은 ',
+  '선생님께서는 ', '나는 이 일을 통해 ', '다음에는 ',
+];
+const SIX_W = [
+  ['who', '누가?', '예: 우리 반 친구들이'],
+  ['when', '언제?', '예: 지난 금요일 점심시간에'],
+  ['where', '어디서?', '예: 학교 운동장에서'],
+  ['what', '무엇을?', '예: 줄넘기 대회를 열었다'],
+  ['how', '어떻게?', '예: 모둠별로 기록을 재며'],
+  ['why', '왜?', '예: 체육대회 연습을 위해서'],
+];
+
+const session = {
+  get(k) { try { return sessionStorage.getItem(`cn-${k}`) || ''; } catch { return ''; } },
+  set(k, v) { try { v ? sessionStorage.setItem(`cn-${k}`, v) : sessionStorage.removeItem(`cn-${k}`); } catch {} },
+};
+
+// 선생님 쓰기: 증명(비밀번호 해시)을 실어 보내 규칙 검증을 통과한 뒤,
+// 곧바로 증명 필드만 지운다. 증명이 문서에 오래 남아 있지 않게 하기 위해서다.
+async function teacherUpdate(ref, data, proof) {
+  await updateDoc(ref, { ...data, teacherProof: proof });
+  await updateDoc(ref, { teacherProof: deleteField() });
+}
+
+export default function App() {
+  const [view, setView] = useState('home');
+  const [room, setRoom] = useState(null); // {code, name, issue, date, size, students, status}
+  const [studentName, setStudentName] = useState(session.get('student'));
+  const [proof, setProof] = useState(session.get('proof'));
+  const [toast, setToast] = useState('');
+
+  const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3500); };
+
+  // 새로고침해도 방에 남아 있게: 저장된 코드로 방 정보 복원
+  useEffect(() => {
+    const code = session.get('code');
+    if (!db || !code) return;
+    getDoc(doc(db, 'rooms', code)).then((snap) => {
+      if (snap.exists()) setRoom({ code, ...snap.data() });
+    }).catch(() => {});
+  }, []);
+
+  const enterRoom = (code, data) => {
+    session.set('code', code);
+    setRoom({ code, ...data });
+  };
+
+  if (!db) {
+    return (
+      <div className="page">
+        <header className="topbar"><h1>🗞️ 우리반 신문 만들기</h1></header>
+        <div className="card setup-card">
+          <h2>Firebase 설정이 아직 없어요</h2>
+          <p>{initError}</p>
+          <ol>
+            <li>프로젝트 폴더에 <code>.env.example</code>을 복사해 <code>.env</code>를 만드세요.</li>
+            <li>Firebase 콘솔 → 프로젝트 설정 → 내 앱(웹)에서 설정값을 복사해 채우세요.</li>
+            <li>Firestore 규칙(<code>firestore.rules</code>)을 콘솔에 게시하세요. 방법은 README에 있어요.</li>
+            <li>개발 서버를 다시 시작하세요.</li>
+          </ol>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page">
+      <header className="topbar no-print">
+        <h1>🗞️ 우리반 신문 만들기</h1>
+        <nav>
+          <button className={view === 'home' ? 'on' : ''} onClick={() => setView('home')}>시작</button>
+          <button className={view === 'write' ? 'on' : ''} disabled={!room} onClick={() => setView('write')}>기사 쓰기</button>
+          <button className={view === 'teacher' ? 'on' : ''} onClick={() => setView('teacher')}>선생님 편집</button>
+          <button className={view === 'preview' ? 'on' : ''} disabled={!room} onClick={() => setView('preview')}>지면 보기</button>
+        </nav>
+        {room && <span className="room-chip">{room.name} 제{room.issue}호 · 코드 {room.code}</span>}
+      </header>
+
+      {view === 'home' && (
+        <Home
+          onRoomReady={(code, data, isTeacher, hash) => {
+            enterRoom(code, data);
+            if (isTeacher) { setProof(hash); session.set('proof', hash); setView('teacher'); }
+          }}
+          onStudentReady={(code, data, name) => {
+            enterRoom(code, data);
+            setStudentName(name); session.set('student', name);
+            setView('write');
+          }}
+          showToast={showToast}
+        />
+      )}
+      {view === 'write' && room && (
+        <WriteArticle room={room} studentName={studentName} showToast={showToast}
+          onSubmitted={() => showToast('기사를 제출했어요. 선생님 확인을 기다려 주세요.')} />
+      )}
+      {view === 'teacher' && (
+        <Teacher
+          room={room} proof={proof}
+          onLogin={(code, data, hash) => {
+            enterRoom(code, data); setProof(hash); session.set('proof', hash);
+          }}
+          onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
+          showToast={showToast}
+          goPreview={() => setView('preview')}
+        />
+      )}
+      {view === 'preview' && room && <Preview room={room} />}
+
+      {toast && <div className="toast no-print">{toast}</div>}
+    </div>
+  );
+}
+
+/* ---------------- 시작 화면 ---------------- */
+function Home({ onRoomReady, onStudentReady, showToast }) {
+  const [form, setForm] = useState({
+    name: '우리반 신문', issue: '1', date: todaySeoul(), size: 'A3', password: '',
+  });
+  const [joinCode, setJoinCode] = useState(session.get('code'));
+  const [joinRoom, setJoinRoom] = useState(null);
+  const [joinName, setJoinName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+
+  const createRoom = async () => {
+    if (!form.name.trim() || form.password.length < 4) {
+      showToast('신문 이름과 4자 이상 비밀번호를 입력해 주세요.');
+      return;
+    }
+    setBusy(true);
+    try {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const code = makeRoomCode();
+        const roomRef = doc(db, 'rooms', code);
+        if ((await getDoc(roomRef)).exists()) continue;
+        const data = {
+          name: form.name.trim(), issue: form.issue || '1', date: form.date,
+          size: form.size, students: [], status: 'open', createdAt: serverTimestamp(),
+        };
+        await setDoc(roomRef, data);
+        const hash = await teacherHash(form.password, code);
+        await setDoc(doc(db, 'rooms', code, 'private', 'teacher'), { hash });
+        showToast(`방을 만들었어요. 참여 코드는 ${code}예요.`);
+        onRoomReady(code, data, true, hash);
+        return;
+      }
+      showToast('방 코드 생성에 실패했어요. 다시 시도해 주세요.');
+    } catch (e) {
+      showToast(`방 만들기 실패: ${e.message}`);
+    } finally { setBusy(false); }
+  };
+
+  const lookupRoom = async () => {
+    const code = joinCode.trim();
+    if (code.length !== 6) { showToast('6자리 참여 코드를 입력해 주세요.'); return; }
+    setBusy(true);
+    try {
+      const snap = await getDoc(doc(db, 'rooms', code));
+      if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); setJoinRoom(null); return; }
+      setJoinRoom({ code, ...snap.data() });
+    } catch (e) { showToast(`방 찾기 실패: ${e.message}`); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <main className="grid2">
+      <section className="card">
+        <h2>👩‍🏫 선생님 — 신문 방 만들기</h2>
+        <label>신문 이름<input value={form.name} onChange={set('name')} /></label>
+        <div className="row">
+          <label>호수<input value={form.issue} onChange={set('issue')} inputMode="numeric" /></label>
+          <label>날짜<input type="date" value={form.date} onChange={set('date')} /></label>
+          <label>지면 크기
+            <select value={form.size} onChange={set('size')}>
+              <option value="A3">A3 벽신문</option>
+              <option value="A4">A4</option>
+            </select>
+          </label>
+        </div>
+        <label>선생님 비밀번호 (편집 화면 잠금)
+          <input type="password" value={form.password} onChange={set('password')} placeholder="4자 이상" />
+        </label>
+        <button className="primary" disabled={busy} onClick={createRoom}>방 만들기</button>
+        <p className="hint">방을 만들면 6자리 참여 코드가 생겨요. 학생들에게 코드를 알려 주세요.</p>
+      </section>
+
+      <section className="card">
+        <h2>✏️ 학생 — 기자로 참여하기</h2>
+        <label>참여 코드
+          <div className="row">
+            <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="6자리 숫자" inputMode="numeric" className="code-input" />
+            <button disabled={busy} onClick={lookupRoom}>방 찾기</button>
+          </div>
+        </label>
+        {joinRoom && (
+          <>
+            <p className="hint"><strong>{joinRoom.name} 제{joinRoom.issue}호</strong> 방을 찾았어요. 내 이름을 골라 주세요.</p>
+            {joinRoom.students?.length > 0 ? (
+              <div className="name-grid">
+                {joinRoom.students.map((n) => (
+                  <button key={n} className={joinName === n ? 'chip on' : 'chip'} onClick={() => setJoinName(n)}>{n}</button>
+                ))}
+              </div>
+            ) : (
+              <label>이름 (선생님이 명단을 아직 안 넣었어요)
+                <input value={joinName} onChange={(e) => setJoinName(e.target.value)} placeholder="내 이름" />
+              </label>
+            )}
+            <button className="primary" disabled={!joinName.trim()}
+              onClick={() => onStudentReady(joinRoom.code, joinRoom, joinName.trim())}>
+              기자로 입장하기
+            </button>
+          </>
+        )}
+      </section>
+    </main>
+  );
+}
+
+/* ---------------- 학생 기사 작성 ---------------- */
+function WriteArticle({ room, studentName, showToast, onSubmitted }) {
+  const [type, setType] = useState(ARTICLE_TYPES[0]);
+  const [six, setSix] = useState({});
+  const [title, setTitle] = useState('');
+  const [subtitle, setSubtitle] = useState('');
+  const [body, setBody] = useState('');
+  const [photo, setPhoto] = useState('');
+  const [photoCaption, setPhotoCaption] = useState('');
+  const [busy, setBusy] = useState(false);
+  const bodyRef = useRef(null);
+  const chars = body.replace(/\s/g, '').length;
+  const gauge = Math.min(100, (chars / 400) * 100);
+
+  const assembleDraft = () => {
+    const parts = [six.when, six.where, six.who, six.what, six.how, six.why]
+      .map((s) => (s || '').trim()).filter(Boolean);
+    if (parts.length === 0) { showToast('육하원칙 카드를 먼저 채워 주세요.'); return; }
+    let draft = parts.join(' ');
+    if (!/[.!?]$/.test(draft)) draft += '.';
+    setBody((b) => (b.trim() ? `${b.trim()}\n\n${draft}` : draft));
+    showToast('본문 초안을 만들었어요. 이제 내 말로 다듬어 보세요.');
+  };
+
+  const insertStarter = (s) => {
+    setBody((b) => (b && !b.endsWith('\n') ? `${b} ${s}` : `${b}${s}`));
+    bodyRef.current?.focus();
+  };
+
+  const onPhoto = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBusy(true);
+    try {
+      setPhoto(await compressPhoto(file));
+      showToast('사진을 넣었어요.');
+    } catch { showToast('사진을 읽지 못했어요. 다른 사진으로 해 보세요.'); }
+    finally { setBusy(false); }
+  };
+
+  const submit = async () => {
+    if (!title.trim() || chars < 50) {
+      showToast('표제와 본문 50자 이상을 써 주세요.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await addDoc(collection(db, 'rooms', room.code, 'articles'), {
+        type, title: title.trim(), subtitle: subtitle.trim(), body: body.trim(),
+        photo, photoCaption: photoCaption.trim(), author: studentName || '이름 없음',
+        status: 'pending', order: Date.now(), createdAt: serverTimestamp(),
+      });
+      setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption(''); setSix({});
+      onSubmitted();
+    } catch (e) { showToast(`제출 실패: ${e.message}`); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <main className="write-layout">
+      <section className="card">
+        <h2>✏️ 기사 쓰기 — {studentName} 기자</h2>
+        <div className="row wrap">
+          {ARTICLE_TYPES.map((t) => (
+            <button key={t} className={type === t ? 'chip on' : 'chip'} onClick={() => setType(t)}>{t}</button>
+          ))}
+        </div>
+        {type === '헤드라인 읽고 쓰기' && (
+          <p className="hint">어린이 헤드라인 뉴스에서 기사 하나를 골라 읽고, 세 줄 요약과 내 생각을 써 보세요.</p>
+        )}
+        <h3>육하원칙 카드</h3>
+        <div className="six-grid">
+          {SIX_W.map(([key, label, ph]) => (
+            <label key={key}>{label}
+              <input value={six[key] || ''} placeholder={ph}
+                onChange={(e) => setSix({ ...six, [key]: e.target.value })} />
+            </label>
+          ))}
+        </div>
+        <button onClick={assembleDraft}>카드로 본문 초안 만들기</button>
+      </section>
+
+      <section className="card">
+        <label>표제 (제목)<input value={title} onChange={(e) => setTitle(e.target.value)}
+          placeholder="눈에 띄는 제목을 써 보세요" maxLength={60} /></label>
+        <label>부제<input value={subtitle} onChange={(e) => setSubtitle(e.target.value)}
+          placeholder="제목을 설명하는 한 줄" maxLength={80} /></label>
+        <div className="row wrap">
+          <span className="hint">문장 시작 도우미:</span>
+          {SENTENCE_STARTERS.map((s) => (
+            <button key={s} className="chip small" onClick={() => insertStarter(s)}>{s.trim()}…</button>
+          ))}
+        </div>
+        <label>본문
+          <textarea ref={bodyRef} rows={10} value={body} onChange={(e) => setBody(e.target.value)}
+            placeholder="기사 본문을 써 보세요. 목표는 200~400자예요." />
+        </label>
+        <div className="gauge"><div style={{ width: `${gauge}%` }} /></div>
+        <p className="hint">{chars}자 {chars < 200 ? '· 조금 더 써 보세요' : chars <= 400 ? '· 딱 좋아요!' : '· 길어요. 줄여도 좋아요'}</p>
+        <label>사진 올리기
+          <input type="file" accept="image/*" onChange={onPhoto} />
+        </label>
+        {photo && (
+          <>
+            <img className="photo-preview" src={photo} alt="기사 사진 미리보기" />
+            <label>사진 설명<input value={photoCaption} onChange={(e) => setPhotoCaption(e.target.value)}
+              placeholder="사진 속 장면을 한 줄로" maxLength={60} /></label>
+            <button onClick={() => { setPhoto(''); setPhotoCaption(''); }}>사진 빼기</button>
+          </>
+        )}
+        <button className="primary big" disabled={busy} onClick={submit}>기사 제출하기</button>
+      </section>
+    </main>
+  );
+}
+
+/* ---------------- 선생님 편집 ---------------- */
+function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
+  const [code, setCode] = useState(room?.code || session.get('code'));
+  const [password, setPassword] = useState('');
+  const [articles, setArticles] = useState([]);
+  const [studentsText, setStudentsText] = useState('');
+  const [geminiKey, setGeminiKeyState] = useState(getGeminiKey());
+  const [polish, setPolish] = useState(null); // {id, before, after}
+  const [editing, setEditing] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const loggedIn = Boolean(room && proof);
+
+  useEffect(() => {
+    if (!loggedIn) return;
+    setStudentsText((room.students || []).join('\n'));
+    const q = query(collection(db, 'rooms', room.code, 'articles'), orderBy('order'));
+    return onSnapshot(q, (snap) =>
+      setArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() }))));
+  }, [loggedIn, room?.code]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const login = async () => {
+    const c = code.trim();
+    if (c.length !== 6 || !password) { showToast('방 코드와 비밀번호를 입력해 주세요.'); return; }
+    setBusy(true);
+    try {
+      const snap = await getDoc(doc(db, 'rooms', c));
+      if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); return; }
+      const hash = await teacherHash(password, c);
+      // 비밀번호 검증: 증명을 실은 쓰기가 규칙을 통과하는지로 확인한다.
+      await teacherUpdate(doc(db, 'rooms', c), { teacherCheckAt: Date.now() }, hash);
+      onLogin(c, snap.data(), hash);
+      showToast('선생님 편집 화면에 들어왔어요.');
+    } catch { showToast('비밀번호가 맞지 않아요.'); }
+    finally { setBusy(false); }
+  };
+
+  if (!loggedIn) {
+    return (
+      <main className="card narrow">
+        <h2>👩‍🏫 선생님 편집</h2>
+        <label>방 코드<input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+          inputMode="numeric" className="code-input" /></label>
+        <label>비밀번호<input type="password" value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && login()} /></label>
+        <button className="primary" disabled={busy} onClick={login}>편집 화면 열기</button>
+      </main>
+    );
+  }
+
+  const roomRef = doc(db, 'rooms', room.code);
+  const artRef = (id) => doc(db, 'rooms', room.code, 'articles', id);
+  const counts = {
+    pending: articles.filter((a) => a.status === 'pending').length,
+    approved: articles.filter((a) => a.status === 'approved').length,
+    rejected: articles.filter((a) => a.status === 'rejected').length,
+  };
+
+  const setStatus = async (a, status) => {
+    try { await teacherUpdate(artRef(a.id), { status }, proof); }
+    catch (e) { showToast(`변경 실패: ${e.message}`); }
+  };
+
+  const move = async (idx, dir) => {
+    const other = articles[idx + dir];
+    if (!other) return;
+    const a = articles[idx];
+    try {
+      await teacherUpdate(artRef(a.id), { order: other.order }, proof);
+      await teacherUpdate(artRef(other.id), { order: a.order }, proof);
+    } catch (e) { showToast(`순서 변경 실패: ${e.message}`); }
+  };
+
+  const remove = async (a) => {
+    if (!confirm(`'${a.title}' 기사를 지울까요?`)) return;
+    try {
+      // 삭제 규칙은 문서에 실린 증명을 보므로, 먼저 증명을 심고 지운다.
+      await updateDoc(artRef(a.id), { teacherProof: proof });
+      await deleteDoc(artRef(a.id));
+    } catch (e) { showToast(`삭제 실패: ${e.message}`); }
+  };
+
+  const saveStudents = async () => {
+    const students = studentsText.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+    try {
+      await teacherUpdate(roomRef, { students }, proof);
+      onRoomChange({ students });
+      showToast(`학생 명단 ${students.length}명을 저장했어요.`);
+    } catch (e) { showToast(`명단 저장 실패: ${e.message}`); }
+  };
+
+  const runPolish = async (a) => {
+    if (!geminiKey) { showToast('아래에 Gemini API 키를 먼저 넣어 주세요.'); return; }
+    setBusy(true);
+    try {
+      const after = await polishWithGemini(geminiKey, a);
+      setPolish({ id: a.id, before: a, after });
+    } catch (e) { showToast(e.message); }
+    finally { setBusy(false); }
+  };
+
+  const applyPolish = async () => {
+    try {
+      await teacherUpdate(artRef(polish.id), polish.after, proof);
+      setPolish(null);
+      showToast('AI 다듬기를 적용했어요.');
+    } catch (e) { showToast(`적용 실패: ${e.message}`); }
+  };
+
+  const saveEdit = async () => {
+    try {
+      await teacherUpdate(artRef(editing.id), {
+        title: editing.title, subtitle: editing.subtitle, body: editing.body,
+        photoCaption: editing.photoCaption || '',
+      }, proof);
+      setEditing(null);
+      showToast('수정했어요.');
+    } catch (e) { showToast(`수정 실패: ${e.message}`); }
+  };
+
+  return (
+    <main className="teacher-layout">
+      <section className="card">
+        <h2>제출 기사 — 검토 중 {counts.pending} · 승인 {counts.approved} · 반려 {counts.rejected}</h2>
+        {articles.length === 0 && <p className="hint">아직 제출된 기사가 없어요. 참여 코드 <strong>{room.code}</strong>를 학생들에게 알려 주세요.</p>}
+        {articles.map((a, i) => (
+          <article key={a.id} className={`article-row ${a.status}`}>
+            <div className="article-head">
+              <span className={`badge ${a.status}`}>
+                {a.status === 'pending' ? '검토 중' : a.status === 'approved' ? '승인' : '반려'}
+              </span>
+              <strong>{a.title}</strong>
+              <span className="hint">{a.type} · {a.author} 기자</span>
+            </div>
+            {a.subtitle && <p className="subtitle">{a.subtitle}</p>}
+            <p className="body-preview">{a.body}</p>
+            {a.photo && <img className="photo-thumb" src={a.photo} alt={a.photoCaption || '기사 사진'} />}
+            <div className="row wrap">
+              {a.status !== 'approved' && <button onClick={() => setStatus(a, 'approved')}>✅ 승인</button>}
+              {a.status !== 'rejected' && <button onClick={() => setStatus(a, 'rejected')}>반려</button>}
+              <button onClick={() => setEditing({ ...a })}>수정</button>
+              <button disabled={busy} onClick={() => runPolish(a)}>✨ AI 다듬기</button>
+              <button onClick={() => move(i, -1)}>↑</button>
+              <button onClick={() => move(i, 1)}>↓</button>
+              <button className="danger" onClick={() => remove(a)}>삭제</button>
+            </div>
+            {polish?.id === a.id && (
+              <div className="polish-box">
+                <div><h4>원문</h4><strong>{polish.before.title}</strong><p>{polish.before.body}</p></div>
+                <div><h4>AI 제안</h4><strong>{polish.after.title}</strong>
+                  {polish.after.subtitle && <p className="subtitle">{polish.after.subtitle}</p>}
+                  <p>{polish.after.body}</p></div>
+                <div className="row">
+                  <button className="primary" onClick={applyPolish}>제안 적용</button>
+                  <button onClick={() => setPolish(null)}>원문 유지</button>
+                </div>
+              </div>
+            )}
+            {editing?.id === a.id && (
+              <div className="edit-box">
+                <label>표제<input value={editing.title}
+                  onChange={(e) => setEditing({ ...editing, title: e.target.value })} /></label>
+                <label>부제<input value={editing.subtitle || ''}
+                  onChange={(e) => setEditing({ ...editing, subtitle: e.target.value })} /></label>
+                <label>본문<textarea rows={6} value={editing.body}
+                  onChange={(e) => setEditing({ ...editing, body: e.target.value })} /></label>
+                <div className="row">
+                  <button className="primary" onClick={saveEdit}>저장</button>
+                  <button onClick={() => setEditing(null)}>취소</button>
+                </div>
+              </div>
+            )}
+          </article>
+        ))}
+        <button className="primary big" onClick={goPreview}>지면 미리보기 · 인쇄</button>
+      </section>
+
+      <aside>
+        <section className="card">
+          <h3>학생 명단 (한 줄에 한 명, 붙여넣기 가능)</h3>
+          <textarea rows={8} value={studentsText} onChange={(e) => setStudentsText(e.target.value)}
+            placeholder={'김민준\n이서연\n박지호'} />
+          <button className="primary" onClick={saveStudents}>명단 저장</button>
+          <p className="hint">저장하면 학생 입장 화면에서 이름을 고를 수 있어요.</p>
+        </section>
+        <section className="card">
+          <h3>AI 다듬기 설정</h3>
+          <label>Gemini API 키
+            <input type="password" value={geminiKey} placeholder="AIza…"
+              onChange={(e) => { setGeminiKeyState(e.target.value); setGeminiKey(e.target.value.trim()); }} />
+          </label>
+          <p className="hint">키는 이 브라우저에만 저장돼요. 코드나 서버에 올라가지 않아요.</p>
+        </section>
+        <section className="card">
+          <h3>방 정보</h3>
+          <p>{room.name} 제{room.issue}호 · {room.date} · {room.size}</p>
+          <p>참여 코드 <strong className="big-code">{room.code}</strong></p>
+        </section>
+      </aside>
+    </main>
+  );
+}
+
+// Firestore REST 응답의 타입 래퍼({stringValue: ...} 등)를 일반 값으로 푼다.
+function unwrapFirestoreValue(v) {
+  if (!v || typeof v !== 'object') return null;
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return v.doubleValue;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('nullValue' in v) return null;
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(unwrapFirestoreValue);
+  if ('mapValue' in v) {
+    const out = {};
+    for (const [k, val] of Object.entries(v.mapValue.fields || {})) out[k] = unwrapFirestoreValue(val);
+    return out;
+  }
+  return null;
+}
+
+/* ---------------- 지면 미리보기 · 인쇄 ---------------- */
+function Preview({ room }) {
+  const [articles, setArticles] = useState([]);
+  const [size, setSize] = useState(room.size || 'A3');
+  const [headline, setHeadline] = useState(null);
+
+  useEffect(() => {
+    const q = query(collection(db, 'rooms', room.code, 'articles'), orderBy('order'));
+    return onSnapshot(q, (snap) =>
+      setArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .filter((a) => a.status === 'approved')));
+  }, [room.code]);
+
+  // 어린이 헤드라인 뉴스 오늘 문서에서 코너 기사 2건 (없으면 코너 숨김).
+  // 학급신문은 별도 Firebase 프로젝트라, 헤드라인 뉴스의 공개 문서를
+  // Firestore REST로 읽어 온다 (공개 읽기 규칙이라 키가 필요 없다).
+  useEffect(() => {
+    const url = 'https://firestore.googleapis.com/v1/projects/headline-news-d6a13'
+      + `/databases/headline-news-d6a13/documents/daily_briefings/${todaySeoul()}`;
+    fetch(url).then((r) => (r.ok ? r.json() : null)).then((data) => {
+      if (!data) return;
+      const all = unwrapFirestoreValue(data.fields?.articles) || [];
+      const picked = all.filter((a) => a.grade === '5-6').slice(0, 2);
+      const list = picked.length ? picked : all.slice(0, 2);
+      if (list.length) setHeadline(list);
+    }).catch(() => {});
+  }, []);
+
+  const { lead, general, shorts } = useMemo(() => {
+    const sorted = [...articles];
+    const leadIdx = sorted.findIndex((a) => a.photo) >= 0
+      ? sorted.findIndex((a) => a.photo)
+      : sorted.reduce((best, a, i) => (a.body.length > (sorted[best]?.body.length || 0) ? i : best), 0);
+    const lead = sorted[leadIdx] || null;
+    const rest = sorted.filter((_, i) => i !== leadIdx);
+    return {
+      lead,
+      general: rest.filter((a) => a.body.replace(/\s/g, '').length >= 150),
+      shorts: rest.filter((a) => a.body.replace(/\s/g, '').length < 150),
+    };
+  }, [articles]);
+
+  return (
+    <main>
+      <div className="row no-print preview-tools">
+        <label>지면 크기
+          <select value={size} onChange={(e) => setSize(e.target.value)}>
+            <option value="A3">A3 벽신문</option>
+            <option value="A4">A4</option>
+          </select>
+        </label>
+        <button className="primary" onClick={() => window.print()}>인쇄 · PDF 저장</button>
+        <span className="hint">인쇄 창에서 용지 크기를 {size}로 맞추고 'PDF로 저장'을 고르면 돼요.</span>
+      </div>
+      <style>{`@media print { @page { size: ${size} portrait; margin: 10mm; } }`}</style>
+
+      <div className={`sheet ${size.toLowerCase()}`}>
+        <header className="masthead">
+          <div className="masthead-meta">
+            <span>제{room.issue}호</span><span>{room.date}</span><span>참여 코드 {room.code}</span>
+          </div>
+          <h1>{room.name}</h1>
+          <div className="masthead-rule" />
+        </header>
+
+        {articles.length === 0 && (
+          <p className="empty-sheet">아직 승인된 기사가 없어요. 선생님 편집 화면에서 기사를 승인하면 지면이 채워져요.</p>
+        )}
+
+        {lead && (
+          <article className="lead-article">
+            <span className="kicker">{lead.type}</span>
+            <h2>{lead.title}</h2>
+            {lead.subtitle && <p className="lead-subtitle">{lead.subtitle}</p>}
+            <p className="byline">{lead.author} 기자</p>
+            {lead.photo && (
+              <figure>
+                <img src={lead.photo} alt={lead.photoCaption || lead.title} />
+                {lead.photoCaption && <figcaption>{lead.photoCaption}</figcaption>}
+              </figure>
+            )}
+            {lead.body.split(/\n+/).map((p, i) => <p key={i} className="body-text">{p}</p>)}
+          </article>
+        )}
+
+        <div className="columns">
+          {general.map((a) => (
+            <article key={a.id} className="general-article">
+              <span className="kicker">{a.type}</span>
+              <h3>{a.title}</h3>
+              {a.subtitle && <p className="subtitle">{a.subtitle}</p>}
+              <p className="byline">{a.author} 기자</p>
+              {a.photo && (
+                <figure>
+                  <img src={a.photo} alt={a.photoCaption || a.title} />
+                  {a.photoCaption && <figcaption>{a.photoCaption}</figcaption>}
+                </figure>
+              )}
+              {a.body.split(/\n+/).map((p, i) => <p key={i} className="body-text">{p}</p>)}
+            </article>
+          ))}
+
+          {headline && (
+            <aside className="headline-corner">
+              <h3>📰 오늘의 헤드라인</h3>
+              {headline.map((h, i) => (
+                <div key={i} className="headline-item">
+                  <strong>{h.title}</strong>
+                  {h.image?.url && (
+                    <figure>
+                      <img src={h.image.url} alt={h.title} referrerPolicy="no-referrer" />
+                      <figcaption>사진: {h.source?.name || '어린이 헤드라인 뉴스'}</figcaption>
+                    </figure>
+                  )}
+                  {h.lede && <p>{h.lede}</p>}
+                </div>
+              ))}
+              <p className="corner-source">어린이 헤드라인 뉴스에서 가져왔어요.</p>
+            </aside>
+          )}
+        </div>
+
+        {shorts.length > 0 && (
+          <section className="shorts-strip">
+            <h3>짧은 소식</h3>
+            <div className="shorts-grid">
+              {shorts.map((a) => (
+                <article key={a.id}>
+                  <strong>{a.title}</strong>
+                  <p>{a.body}</p>
+                  <span className="byline">{a.author} 기자</span>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <footer className="sheet-footer">{room.name} 제{room.issue}호 · {room.date} 발행</footer>
+      </div>
+    </main>
+  );
+}

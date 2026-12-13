@@ -1,2 +1,93 @@
-# class-newspaper
-우리반 신문 만들기 — 학급신문 웹앱
+# 우리반 신문 만들기 (학급신문 웹앱)
+
+선생님이 신문 방을 만들고, 학생이 참여 코드로 들어와 기사를 쓰면,
+선생님 승인 후 지면이 자동 편집되어 A3 벽신문·A4로 인쇄할 수 있는 웹앱입니다.
+
+- 설계안: `~/workspace/your_files/class-newspaper/class-newspaper-design-2026-12-13.md`
+- 스택: React + Vite, Firebase Firestore (학급신문 전용 새 프로젝트, 어린이 헤드라인 뉴스와 분리 — 헤드라인 코너는 공개 문서를 REST로 읽어 옴)
+- 배포: GitHub Pages
+
+## 기능 (1차)
+
+1. **시작** — 선생님 방 만들기(신문 이름·호수·날짜·A3/A4·간단 비밀번호 → 6자리 참여 코드), 학생 코드+이름 입장
+2. **학생 명단** — 선생님이 편집 화면에서 수동 입력·붙여넣기, 입장 화면 이름 선택에 반영
+3. **기사 작성** — 종류 선택, 육하원칙 카드로 본문 초안 조립, 표제·부제, 문장 시작 도우미, 글자수 게이지, 사진 업로드(브라우저에서 긴 변 1200px JPEG 압축 후 저장), 사진 설명
+4. **선생님 편집** — 비밀번호 확인, 승인/반려/수정/삭제, 순서 변경, AI 다듬기(Gemini, 키는 선생님 브라우저에만 저장, 원문·제안 비교 후 적용)
+5. **지면·인쇄** — 머리기사·일반·짧은 소식 자동 배치, 오늘의 헤드라인 코너(어린이 헤드라인 뉴스 오늘 문서, 없으면 숨김), A3/A4 인쇄·PDF 저장
+
+## 로컬 실행
+
+```bash
+npm install
+cp .env.example .env   # .env에 Firebase 설정값 채우기
+npm run dev
+```
+
+Firebase 설정값은 Firebase 콘솔 → 프로젝트 설정 → 내 앱(웹) → SDK 설정 및 구성에서 복사합니다.
+설정이 없으면 앱이 안내 화면을 띄웁니다.
+
+## 김님이 해야 할 일 (최초 1회)
+
+### 1. 새 Firebase 프로젝트 만들기와 규칙 게시
+
+학급신문은 어린이 헤드라인 뉴스와 분리된 전용 프로젝트를 씁니다. (2026-12-13 결정)
+
+1. [Firebase 콘솔](https://console.firebase.google.com) → **프로젝트 추가** → 이름 예: `class-newspaper` (Google 애널리틱스는 꺼도 됩니다)
+2. 왼쪽 메뉴 **Firestore Database** → **데이터베이스 만들기** → 위치는 서울(`asia-northeast3`) 권장, **프로덕션 모드**로 시작
+3. **규칙** 탭 → 이 저장소의 `firestore.rules` 내용 전체를 붙여넣기 → **게시** 클릭
+   (게시 전에는 방 만들기·기사 제출에서 권한 오류가 납니다.)
+4. 프로젝트 설정(톱니바퀴) → **내 앱** → 웹 앱(`</>`) 추가 → SDK 설정의 `firebaseConfig` 값 6개를 복사해 둡니다. 3번 Secrets 등록에 씁니다.
+
+### 2. GitHub 저장소 만들기와 코드 올리기
+
+1. GitHub에서 새 저장소 **`class-newspaper`** 생성 (공개)
+   - 저장소 이름을 다르게 하면 `vite.config.js`의 `base`도 그 이름으로 바꿔야 합니다.
+2. 이 폴더를 푸시합니다.
+
+```bash
+cd ~/workspace/repos/class-newspaper
+git init -b main
+git add .
+git commit -m "학급신문 웹앱 1차"
+git remote add origin https://github.com/venushoon/class-newspaper.git
+git push -u origin main
+```
+
+### 3. GitHub Secrets 등록
+
+저장소 **Settings → Secrets and variables → Actions → New repository secret**에서
+아래 6개를 등록합니다. 값은 1번에서 만든 **새 프로젝트**의 `firebaseConfig` 값입니다. (헤드라인 뉴스 값과 다릅니다.)
+
+- `VITE_FIREBASE_API_KEY`
+- `VITE_FIREBASE_AUTH_DOMAIN`
+- `VITE_FIREBASE_PROJECT_ID`
+- `VITE_FIREBASE_STORAGE_BUCKET`
+- `VITE_FIREBASE_MESSAGING_SENDER_ID`
+- `VITE_FIREBASE_APP_ID`
+
+### 4. GitHub Pages 활성화
+
+1. 푸시하면 Actions가 빌드해 `gh-pages` 브랜치를 만듭니다.
+2. 저장소 **Settings → Pages → Build and deployment**에서
+   Source를 **Deploy from a branch**, Branch를 **`gh-pages` / (root)** 로 설정합니다.
+3. 잠시 뒤 `https://venushoon.github.io/class-newspaper/` 에서 열립니다.
+
+### 5. AI 다듬기 키 넣기 (선택)
+
+선생님 편집 화면 아래 **AI 다듬기 설정**에 Gemini API 키를 넣으면 됩니다.
+키는 그 브라우저에만 저장되고 코드·서버에 올라가지 않습니다.
+
+## 보안 메모 (간이 인증의 한계)
+
+- 방 코드는 6자리 숫자라, 코드를 아는 사람은 명단과 승인된 기사를 읽을 수 있습니다.
+  방 목록 조회는 규칙에서 차단해 코드를 모르면 방을 찾을 수 없습니다.
+- 학생은 기사 제출(검토 중 상태)만 가능합니다. 승인·수정·삭제는 선생님 비밀번호
+  해시를 실은 쓰기만 규칙이 허용합니다. 해시 원본은 읽기 차단된 문서에만 있습니다.
+- 우리 학급 전용이라는 전제의 설계입니다. 공개 서비스로 넓히려면 정식 인증이 필요합니다.
+
+## 데이터 구조
+
+- `rooms/{참여코드}` — 신문 이름, 호수, 날짜, 지면 크기, 학생 명단, 상태
+- `rooms/{참여코드}/private/teacher` — 선생님 비밀번호 해시 (읽기 차단)
+- `rooms/{참여코드}/articles/{id}` — 종류, 표제, 부제, 본문, 사진(base64 압축본), 사진 설명, 작성자, 상태, 순서
+- 어린이 헤드라인 뉴스 `daily_briefings/{날짜}` — 다른 프로젝트의 공개 문서를 REST로 읽기만 함 (이 프로젝트에는 없음)
