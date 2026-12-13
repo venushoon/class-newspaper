@@ -219,13 +219,10 @@ export default function PaperList({
                   ) : (
                     <span className="paper-thumb-empty">
                       {card.current
-                        ? '아직 기사가 없어요. 학생 기사가 모이면 1면이 여기에 보여요.'
+                        ? '아직 기사가 없어요. 기사가 모이면 1면이 보여요.'
                         : '승인 기사가 없어요.'}
                     </span>
                   )}
-                  <span className={`paper-badge ${card.current ? 'current' : 'published'}`}>
-                    {card.current ? '발행 중' : '발행 완료'}
-                  </span>
                 </span>
               </button>
               <div className="paper-card-body">
