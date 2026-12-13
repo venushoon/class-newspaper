@@ -74,8 +74,15 @@ ${body}`;
   }
   const data = await res.json();
   const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text).join('') || '';
-  const parsed = JSON.parse(text);
-  if (!parsed.title || !parsed.body) throw new Error('AI 응답 형식이 올바르지 않아요.');
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error('AI 응답을 읽지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+  }
+  if (!parsed || typeof parsed !== 'object' || !parsed.title || !parsed.body) {
+    throw new Error('AI 응답 형식이 올바르지 않아요. 다시 시도해 주세요.');
+  }
   return { title: parsed.title, subtitle: parsed.subtitle || '', body: parsed.body };
 }
 
