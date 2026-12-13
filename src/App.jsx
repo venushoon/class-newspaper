@@ -6,7 +6,7 @@ import {
 import { db, initError } from './firebase.js';
 import {
   teacherHash, makeRoomCode, todaySeoul, compressPhoto,
-  getGeminiKey, setGeminiKey, polishWithGemini,
+  getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
 } from './lib.js';
 
 const ARTICLE_TYPES = ['학급 소식', '인터뷰', '자유 기사'];
@@ -919,87 +919,80 @@ function Preview({ room }) {
   );
 }
 
-/* 신문 한 호 지면. 현재 호 미리보기와 지난 신문 보기가 함께 쓴다. */
+/* 신문 한 호 지면. 현재 호 미리보기와 지난 신문 보기가 함께 쓴다.
+   기사가 한 면을 넘으면 자동으로 2면, 3면으로 나뉜다. */
 function Sheet({ room, issue, date, size, articles, showCode = false }) {
-  const { lead, general, shorts } = useMemo(() => {
-    const sorted = [...articles];
-    const leadIdx = sorted.findIndex((a) => a.photo) >= 0
-      ? sorted.findIndex((a) => a.photo)
-      : sorted.reduce((best, a, i) => (a.body.length > (sorted[best]?.body.length || 0) ? i : best), 0);
-    const lead = sorted[leadIdx] || null;
-    const rest = sorted.filter((_, i) => i !== leadIdx);
-    return {
-      lead,
-      general: rest.filter((a) => a.body.replace(/\s/g, '').length >= 150),
-      shorts: rest.filter((a) => a.body.replace(/\s/g, '').length < 150),
-    };
-  }, [articles]);
+  const pages = useMemo(() => paginateArticles(articles, size), [articles, size]);
+  const totalPages = pages.length;
+
+  const renderArticle = (a, kind) => (
+    <article key={a.id} className={kind === 'lead' ? 'lead-article' : 'general-article'}>
+      <span className="kicker">{a.type}</span>
+      {kind === 'lead' ? <h2>{a.title}</h2> : <h3>{a.title}</h3>}
+      {a.subtitle && <p className={kind === 'lead' ? 'lead-subtitle' : 'subtitle'}>{a.subtitle}</p>}
+      <p className="byline">{a.author} 기자</p>
+      {a.photo && (
+        <figure>
+          <img src={a.photo} alt={a.photoCaption || a.title} />
+          {a.photoCaption && <figcaption>{a.photoCaption}</figcaption>}
+        </figure>
+      )}
+      {a.body.split(/\n+/).map((para, i) => <p key={i} className="body-text">{para}</p>)}
+    </article>
+  );
 
   return (
-    <div className={`sheet ${size.toLowerCase()}`}>
-      <header className="masthead">
-        <div className="masthead-meta">
-          <span>제{issue}호</span><span>{date}</span>
-          {showCode && <span>참여 코드 {room.code}</span>}
-        </div>
-        <h1>{room.name}</h1>
-        <div className="masthead-rule" />
-      </header>
-
-      {articles.length === 0 && (
-        <p className="empty-sheet">이 호에는 승인된 기사가 없어요.</p>
-      )}
-
-      {lead && (
-        <article className="lead-article">
-          <span className="kicker">{lead.type}</span>
-          <h2>{lead.title}</h2>
-          {lead.subtitle && <p className="lead-subtitle">{lead.subtitle}</p>}
-          <p className="byline">{lead.author} 기자</p>
-          {lead.photo && (
-            <figure>
-              <img src={lead.photo} alt={lead.photoCaption || lead.title} />
-              {lead.photoCaption && <figcaption>{lead.photoCaption}</figcaption>}
-            </figure>
+    <div className="issue-sheets">
+      {pages.map((page, pageIdx) => (
+        <div key={pageIdx} className={`sheet ${size.toLowerCase()}`}>
+          {pageIdx === 0 ? (
+            <header className="masthead">
+              <div className="masthead-meta">
+                <span>제{issue}호</span><span>{date}</span>
+                {showCode && <span>참여 코드 {room.code}</span>}
+                <span>1면{totalPages > 1 ? ` / 전체 ${totalPages}면` : ''}</span>
+              </div>
+              <h1>{room.name}</h1>
+              <div className="masthead-rule" />
+            </header>
+          ) : (
+            <header className="page-header">
+              <strong>{room.name}</strong>
+              <span>제{issue}호 {pageIdx + 1}면</span>
+              <span>{date}</span>
+            </header>
           )}
-          {lead.body.split(/\n+/).map((p, i) => <p key={i} className="body-text">{p}</p>)}
-        </article>
-      )}
 
-      <div className="columns">
-        {general.map((a) => (
-          <article key={a.id} className="general-article">
-            <span className="kicker">{a.type}</span>
-            <h3>{a.title}</h3>
-            {a.subtitle && <p className="subtitle">{a.subtitle}</p>}
-            <p className="byline">{a.author} 기자</p>
-            {a.photo && (
-              <figure>
-                <img src={a.photo} alt={a.photoCaption || a.title} />
-                {a.photoCaption && <figcaption>{a.photoCaption}</figcaption>}
-              </figure>
-            )}
-            {a.body.split(/\n+/).map((p, i) => <p key={i} className="body-text">{p}</p>)}
-          </article>
-        ))}
-      </div>
+          {articles.length === 0 && (
+            <p className="empty-sheet">이 호에는 승인된 기사가 없어요.</p>
+          )}
+          {page.lead && renderArticle(page.lead, 'lead')}
+          {page.general.length > 0 && (
+            <div className="columns">
+              {page.general.map((a) => renderArticle(a, 'general'))}
+            </div>
+          )}
+          {page.shorts.length > 0 && (
+            <section className="shorts-strip">
+              <h3>짧은 소식</h3>
+              <div className="shorts-grid">
+                {page.shorts.map((a) => (
+                  <article key={a.id}>
+                    <strong>{a.title}</strong>
+                    <p>{a.body}</p>
+                    <span className="byline">{a.author} 기자</span>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
 
-      {shorts.length > 0 && (
-        <section className="shorts-strip">
-          <h3>짧은 소식</h3>
-          <div className="shorts-grid">
-            {shorts.map((a) => (
-              <article key={a.id}>
-                <strong>{a.title}</strong>
-                <p>{a.body}</p>
-                <span className="byline">{a.author} 기자</span>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
-
-      <footer className="sheet-footer">{room.name} 제{issue}호 · {date} 발행</footer>
+          <footer className="sheet-footer">
+            {room.name} 제{issue}호 · {date} 발행 · {pageIdx + 1}면
+            {totalPages > 1 ? ` / 전체 ${totalPages}면` : ''}
+          </footer>
+        </div>
+      ))}
     </div>
   );
 }
