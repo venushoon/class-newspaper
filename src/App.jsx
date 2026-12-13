@@ -77,7 +77,7 @@ export default function App() {
   }
 
   return (
-    <div className="page">
+    <div className={`page view-${view}`}>
       <header className="topbar no-print">
         <h1>우리반 신문 만들기</h1>
         <nav>
@@ -182,9 +182,10 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
         <p className="hero-title">오늘 우리 반 소식을 신문으로 만들어요</p>
         <p className="hero-sub">학생 기자가 기사를 쓰고, 선생님이 <strong>승인 도장</strong>을 찍으면 벽신문 지면이 완성돼요.</p>
       </div>
-      <main className="grid2">
-      <section className="card">
-        <h2>선생님 — 신문 방 만들기</h2>
+      <main className="grid2 home-roles">
+      <section className="card role-teacher">
+        <p className="role-tag">선생님용</p>
+        <h2>신문 방 만들기</h2>
         <label>신문 이름<input value={form.name} onChange={set('name')} /></label>
         <div className="row">
           <label>호수<input value={form.issue} onChange={set('issue')} inputMode="numeric" /></label>
@@ -203,8 +204,9 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
         <p className="hint">방을 만들면 6자리 참여 코드가 생겨요. 학생들에게 코드를 알려 주세요.</p>
       </section>
 
-      <section className="card">
-        <h2>학생 — 기자로 참여하기</h2>
+      <section className="card role-student">
+        <p className="role-tag">학생 기자용</p>
+        <h2>기자로 참여하기</h2>
         <label>참여 코드
           <div className="row">
             <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
@@ -298,9 +300,19 @@ function WriteArticle({ room, studentName, showToast, onSubmitted }) {
 
   return (
     <main className="write-layout">
-      <section className="card">
-        <h2>기사 쓰기 — {studentName} 기자</h2>
-        <div className="row wrap">
+      <div className="write-head">
+        <h2>{studentName} 기자의 기사 쓰기</h2>
+        <ol className="steps">
+          <li>종류 고르기</li>
+          <li>육하원칙</li>
+          <li>제목과 본문</li>
+          <li>사진</li>
+          <li>제출</li>
+        </ol>
+      </div>
+      <section className="card step-card">
+        <h3><span className="step-num">1</span> 기사 종류 고르기</h3>
+        <div className="row wrap type-row">
           {ARTICLE_TYPES.map((t) => (
             <button key={t} className={type === t ? 'chip on' : 'chip'} onClick={() => setType(t)}>{t}</button>
           ))}
@@ -308,7 +320,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted }) {
         {type === '헤드라인 읽고 쓰기' && (
           <p className="hint">어린이 헤드라인 뉴스에서 기사 하나를 골라 읽고, 세 줄 요약과 내 생각을 써 보세요.</p>
         )}
-        <h3>육하원칙 카드</h3>
+        <h3><span className="step-num">2</span> 육하원칙 카드 채우기</h3>
         <div className="six-grid">
           {SIX_W.map(([key, label, ph]) => (
             <label key={key}>{label}
@@ -320,7 +332,8 @@ function WriteArticle({ room, studentName, showToast, onSubmitted }) {
         <button onClick={assembleDraft}>카드로 본문 초안 만들기</button>
       </section>
 
-      <section className="card">
+      <section className="card step-card">
+        <h3><span className="step-num">3</span> 제목과 본문 쓰기</h3>
         <label>표제 (제목)<input value={title} onChange={(e) => setTitle(e.target.value)}
           placeholder="눈에 띄는 제목을 써 보세요" maxLength={60} /></label>
         <label>부제<input value={subtitle} onChange={(e) => setSubtitle(e.target.value)}
@@ -332,11 +345,12 @@ function WriteArticle({ room, studentName, showToast, onSubmitted }) {
           ))}
         </div>
         <label>본문
-          <textarea ref={bodyRef} rows={10} value={body} onChange={(e) => setBody(e.target.value)}
+          <textarea ref={bodyRef} rows={10} className="body-input" value={body} onChange={(e) => setBody(e.target.value)}
             placeholder="기사 본문을 써 보세요. 목표는 200~400자예요." />
         </label>
         <div className="gauge"><div style={{ width: `${gauge}%` }} /></div>
         <p className="hint">{chars}자 {chars < 200 ? '· 조금 더 써 보세요' : chars <= 400 ? '· 딱 좋아요!' : '· 길어요. 줄여도 좋아요'}</p>
+        <h3><span className="step-num">4</span> 사진 넣기 <span className="step-optional">안 넣어도 돼요</span></h3>
         <label>사진 올리기
           <input type="file" accept="image/*" onChange={onPhoto} />
         </label>
@@ -348,7 +362,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted }) {
             <button onClick={() => { setPhoto(''); setPhotoCaption(''); }}>사진 빼기</button>
           </>
         )}
-        <button className="primary big" disabled={busy} onClick={submit}>기사 제출하기</button>
+        <button className="primary big submit-btn" disabled={busy} onClick={submit}>5단계 · 기사 제출하기</button>
       </section>
     </main>
   );
@@ -392,8 +406,9 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
 
   if (!loggedIn) {
     return (
-      <main className="card narrow">
-        <h2>선생님 편집</h2>
+      <main className="card narrow teacher-login">
+        <p className="role-tag">선생님용</p>
+        <h2>편집실 열기</h2>
         <label>방 코드<input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
           inputMode="numeric" className="code-input" /></label>
         <label>비밀번호<input type="password" value={password}
@@ -476,8 +491,15 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
 
   return (
     <main className="teacher-layout">
-      <section className="card">
-        <h2>제출 기사 — 검토 중 {counts.pending} · 승인 {counts.approved} · 반려 {counts.rejected}</h2>
+      <section className="card review-card">
+        <div className="review-head">
+          <h2>제출 기사 검토</h2>
+          <div className="count-chips">
+            <span className="count-chip pending">검토 중 <strong>{counts.pending}</strong></span>
+            <span className="count-chip approved">승인 <strong>{counts.approved}</strong></span>
+            <span className="count-chip rejected">반려 <strong>{counts.rejected}</strong></span>
+          </div>
+        </div>
         {articles.length === 0 && <p className="hint">아직 제출된 기사가 없어요. 참여 코드 <strong>{room.code}</strong>를 학생들에게 알려 주세요.</p>}
         {articles.map((a, i) => (
           <article key={a.id} className={`article-row ${a.status}`}>
@@ -491,13 +513,13 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
             {a.subtitle && <p className="subtitle">{a.subtitle}</p>}
             <p className="body-preview">{a.body}</p>
             {a.photo && <img className="photo-thumb" src={a.photo} alt={a.photoCaption || '기사 사진'} />}
-            <div className="row wrap">
-              {a.status !== 'approved' && <button onClick={() => setStatus(a, 'approved')}>승인 도장 찍기</button>}
-              {a.status !== 'rejected' && <button onClick={() => setStatus(a, 'rejected')}>반려</button>}
+            <div className="row wrap article-actions">
+              {a.status !== 'approved' && <button className="approve-btn" onClick={() => setStatus(a, 'approved')}>승인 도장 찍기</button>}
+              {a.status !== 'rejected' && <button className="reject-btn" onClick={() => setStatus(a, 'rejected')}>반려</button>}
               <button onClick={() => setEditing({ ...a })}>수정</button>
               <button disabled={busy} onClick={() => runPolish(a)}>AI 다듬기</button>
-              <button onClick={() => move(i, -1)}>↑</button>
-              <button onClick={() => move(i, 1)}>↓</button>
+              <button onClick={() => move(i, -1)} aria-label="위로">↑</button>
+              <button onClick={() => move(i, 1)} aria-label="아래로">↓</button>
               <button className="danger" onClick={() => remove(a)}>삭제</button>
             </div>
             {polish?.id === a.id && (
@@ -531,15 +553,15 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
         <button className="primary big" onClick={goPreview}>지면 미리보기 · 인쇄</button>
       </section>
 
-      <aside>
-        <section className="card">
+      <aside className="teacher-side">
+        <section className="card side-card">
           <h3>학생 명단 (한 줄에 한 명, 붙여넣기 가능)</h3>
           <textarea rows={8} value={studentsText} onChange={(e) => setStudentsText(e.target.value)}
             placeholder={'김민준\n이서연\n박지호'} />
           <button className="primary" onClick={saveStudents}>명단 저장</button>
           <p className="hint">저장하면 학생 입장 화면에서 이름을 고를 수 있어요.</p>
         </section>
-        <section className="card">
+        <section className="card side-card">
           <h3>AI 다듬기 설정</h3>
           <label>Gemini API 키
             <input type="password" value={geminiKey} placeholder="AIza…"
@@ -547,7 +569,7 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
           </label>
           <p className="hint">키는 이 브라우저에만 저장돼요. 코드나 서버에 올라가지 않아요.</p>
         </section>
-        <section className="card">
+        <section className="card side-card room-info">
           <h3>방 정보</h3>
           <p>{room.name} 제{room.issue}호 · {room.date} · {room.size}</p>
           <p>참여 코드 <strong className="big-code">{room.code}</strong></p>
