@@ -12,13 +12,13 @@ export function teacherHash(password, code) {
   return sha256Hex(`class-newspaper:${code}:${password}`);
 }
 
-export function makeRoomCode() {
-  // 헷갈리는 0/1은 빼고 6자리 숫자 코드
+export function makeRoomCode(length = 8) {
+  // 헷갈리는 0/1은 빼고 숫자 코드. 새 방은 8자리(기존 6자리 방도 입장 가능).
   const digits = '23456789';
   let code = '';
-  const rand = new Uint32Array(6);
+  const rand = new Uint32Array(length);
   crypto.getRandomValues(rand);
-  for (let i = 0; i < 6; i++) code += digits[rand[i] % digits.length];
+  for (let i = 0; i < length; i++) code += digits[rand[i] % digits.length];
   return code;
 }
 
