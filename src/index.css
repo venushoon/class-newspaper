@@ -56,7 +56,7 @@ body {
   background: var(--pencil); color: var(--ink); border-color: var(--ink);
   transform: rotate(-1.2deg); box-shadow: 3px 3px 0 rgba(0, 0, 0, .35);
 }
-.topbar nav button:disabled { opacity: .35; }
+.topbar nav button:disabled { opacity: .62; } /* 비활성 메뉴도 읽을 수 있게 */
 .room-chip {
   margin-left: auto; background: var(--pencil); color: var(--ink);
   font-family: var(--display); font-size: 17px; font-weight: 700;
@@ -153,6 +153,8 @@ textarea { line-height: 1.65; resize: vertical; }
   font-family: var(--display); font-weight: 700; font-size: 32px;
   letter-spacing: 10px; text-align: center; padding: 8px 6px;
 }
+/* 안내 문구에는 숫자 자간을 적용하지 않음 */
+.code-input::placeholder { letter-spacing: 1px; font-size: 20px; font-weight: 400; }
 .big-code {
   font-family: var(--display); font-weight: 700; font-size: 34px;
   letter-spacing: 6px; color: var(--stamp);
@@ -261,6 +263,11 @@ textarea { line-height: 1.65; resize: vertical; }
 
 /* ---------- 홈: 역할 카드 구분 ---------- */
 .home-roles .role-student { order: -1; } /* 학생 입장이 먼저 보이게 */
+/* 두 카드 높이 균형: 같은 높이로 늘리고 학생 카드는 내용 세로 가운데 */
+.home-roles { align-items: stretch; }
+.home-roles .card { margin-bottom: 0; display: flex; flex-direction: column; }
+.home-roles .role-student { justify-content: center; }
+.home-roles .role-tag { align-self: flex-start; }
 .role-tag {
   display: inline-block; margin: 0 0 4px; padding: 2px 12px 4px;
   font-family: var(--display); font-weight: 700; font-size: 16px;
@@ -419,7 +426,9 @@ img { max-width: 100%; }
 /* 참여 코드 + 방 찾기 한 줄: 입력칸이 줄고 버튼은 안 깨지게 */
 .role-student .row, .teacher-login .row { flex-wrap: nowrap; }
 .role-student .code-input { flex: 1 1 auto; }
-.role-student .row button { align-self: stretch; }
+/* 방 찾기 버튼을 코드 입력칸과 같은 높이로 (라벨 높이만큼 늘어나지 않게) */
+.role-student .code-input { height: 62px; }
+.role-student .row button { align-self: flex-end; height: 62px; }
 
 /* 지면 도구줄: 라벨/셀렉트/버튼 높이 맞춤 + 안내문 줄바꿈 */
 .preview-tools {
