@@ -502,7 +502,9 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
   const [form, setForm] = useState({
     name: '우리반 신문', issue: '1', date: todaySeoul(), size: 'A3',
   });
-  const [joinCode, setJoinCode] = useState(session.get('code'));
+  // 참여 코드는 항상 빈칸으로 시작한다. 세션 복원(새로고침 시 방 재입장)은
+  // App 쪽에서 session 코드를 직접 읽으므로 이 입력칸 초기값과 무관하다.
+  const [joinCode, setJoinCode] = useState('');
   const [joinRoom, setJoinRoom] = useState(null);
   const [joinName, setJoinName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -616,7 +618,7 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
         <label>참여 코드
           <div className="row">
             <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
-              placeholder="참여 코드 숫자" inputMode="numeric" className="code-input" />
+              placeholder="참여 코드 숫자" inputMode="numeric" autoComplete="off" className="code-input" />
             <button disabled={busy} onClick={lookupRoom}>방 찾기</button>
           </div>
         </label>
@@ -938,7 +940,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             <div className="code-entry">
               <label>방 코드로 입장
                 <div className="row">
-                  <input value={codeEntry} inputMode="numeric" className="code-input"
+                  <input value={codeEntry} inputMode="numeric" autoComplete="off" className="code-input"
                     placeholder="참여 코드 숫자"
                     onChange={(e) => setCodeEntry(e.target.value.replace(/\D/g, '').slice(0, 8))}
                     onKeyDown={(e) => e.key === 'Enter' && enterByCode()} />
