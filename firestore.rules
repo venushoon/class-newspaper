@@ -27,7 +27,11 @@ rules_version = '2';
 //   새 방을 만들어 쓰는 것을 권장한다.
 // - 미승인(검토 중·반려) 기사는 방 주인만 읽을 수 있다. 승인 기사만 공개다.
 // - 학생 제출은 허용 필드만, 길이 제한 안에서, 방의 현재 호수와 같은
-//   호수로만, 방이 열려 있을 때만 허용한다.
+//   호수로만, 방이 열려 있고 기사 접수가 마감되지 않았을 때만 허용한다.
+//   접수 마감은 acceptingArticles=false로 표시하며, 방 삭제 때 쓰는
+//   status:'closed'와는 별개다.
+// - 신문 설정(지면 스타일·컬러/흑백·언어·발행처·발행인·편집장의 말·
+//   인쇄 크기 A2/A3/A4)은 방 문서 필드로 저장하고 주인 수정에서 검증한다.
 // - 옛 문서에 남은 teacherProof 필드는 주인 쓰기에서 함께 지워야 한다
 //   (앱이 deleteField로 지운다). 필드가 남아 있는 쓰기는 거부되므로
 //   해시가 학생 화면에 다시 전달되는 일이 없다.
@@ -98,19 +102,31 @@ service cloud.firestore {
         && (!('author' in d) || (d.author is string && d.author.size() <= 50));
     }
     // 주인 방 정보 수정 검증. 옛 방에 없는 필드는 기본값으로 통과시키고,
-    // 호수·이름·크기·명단 형태만 본다.
+    // 호수·이름·크기·명단·신문 설정 형태를 본다.
     function validRoomUpdate(d) {
       return !('teacherProof' in d)
         && d.get('name', '신문') is string
         && d.get('name', '신문').size() > 0
         && d.get('name', '신문').size() <= 40
         && issueOk(d.get('issue', '1'))
-        && d.get('size', 'A3') in ['A3', 'A4']
+        && d.get('date', '2026-01-01') is string
+        && d.get('date', '2026-01-01').matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && d.get('size', 'A3') in ['A2', 'A3', 'A4']
         && d.get('students', []) is list
         && d.get('students', []).size() <= 200
         && d.get('publishedIssues', []) is list
         && d.get('publishedIssues', []).size() <= 200
-        && d.get('status', 'open') in ['open', 'closed'];
+        && d.get('status', 'open') in ['open', 'closed']
+        && d.get('acceptingArticles', true) is bool
+        && d.get('sheetStyle', 'classic') in ['classic', 'modern', 'times']
+        && d.get('colorMode', 'color') in ['color', 'mono']
+        && d.get('language', 'ko') in ['ko', 'en']
+        && d.get('publisher', '') is string
+        && d.get('publisher', '').size() <= 60
+        && d.get('editorName', '') is string
+        && d.get('editorName', '').size() <= 40
+        && d.get('editorNote', '') is string
+        && d.get('editorNote', '').size() <= 1000;
     }
 
     // 학급신문 방. 문서 ID가 곧 참여 코드다(새 방 8자리, 옛 6자리 방은
@@ -133,7 +149,7 @@ service cloud.firestore {
         && request.resource.data.issue.matches('^[1-9][0-9]{0,2}$')
         && request.resource.data.date is string
         && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && request.resource.data.size in ['A3', 'A4']
+        && request.resource.data.size in ['A2', 'A3', 'A4']
         && request.resource.data.students is list
         && request.resource.data.students.size() == 0
         && request.resource.data.status == 'open';
@@ -154,11 +170,12 @@ service cloud.firestore {
       match /articles/{articleId} {
         // 승인 기사만 공개. 검토 중·반려는 방 주인만 읽는다.
         allow get, list: if resource.data.get('status', '') == 'approved' || isOwner(code);
-        // 학생 제출: 익명 로그인 후, 방이 열려 있을 때, 검토 중 상태로만,
-        // 현재 호수로만, 명단에 있는 이름으로만
+        // 학생 제출: 익명 로그인 후, 방이 열려 있고 기사 접수가 마감되지
+        // 않았을 때, 검토 중 상태로만, 현재 호수로만, 명단에 있는 이름으로만
         // (명단이 비어 있거나 형태가 깨졌으면 이름 직접 입력 허용)
         allow create: if signedIn()
           && roomData(code).get('status', 'open') == 'open'
+          && roomData(code).get('acceptingArticles', true) == true
           && request.resource.data.status == 'pending'
           && validSubmission(code, request.resource.data)
           && (
