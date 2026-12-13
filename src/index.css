@@ -369,6 +369,40 @@ textarea { line-height: 1.65; resize: vertical; }
 }
 .teacher-login .primary { background: var(--chalk); width: 100%; }
 
+/* 기억한 방으로 코드 없이 입장 */
+.remembered-single {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px;
+  margin: 14px 0 4px;
+}
+.remembered-single strong { font-family: var(--display); font-size: 27px; color: var(--chalk); }
+.remembered-single span { font-size: 13.5px; color: rgba(255, 253, 240, .7); white-space: nowrap; }
+.remembered-rooms { list-style: none; margin: 14px 0 6px; padding: 0; }
+.remembered-rooms li {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 0; border-top: 1.5px dashed rgba(255, 253, 240, .35);
+}
+.remembered-rooms li:first-child { border-top: none; }
+.remembered-pick {
+  flex: 1 1 200px; min-width: 0; text-align: left;
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px;
+  background: transparent; color: var(--chalk);
+  border-color: rgba(255, 253, 240, .45); box-shadow: none;
+}
+.remembered-pick strong { font-size: 17px; overflow-wrap: break-word; }
+.remembered-pick span { font-size: 13px; color: rgba(255, 253, 240, .7); white-space: nowrap; }
+.remembered-rooms li.on .remembered-pick {
+  background: var(--chalk); color: var(--ink); border-color: var(--ink);
+  box-shadow: 2px 2px 0 var(--ink);
+}
+.remembered-rooms li.on .remembered-pick span { color: var(--muted); }
+.remembered-forget, .login-alt button {
+  background: transparent; color: rgba(255, 253, 240, .85);
+  border-color: rgba(255, 253, 240, .45); box-shadow: none;
+  padding: 5px 11px; font-size: 13.5px;
+}
+.login-hint { color: rgba(255, 253, 240, .75); margin: 12px 0 0; }
+.login-alt { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+
 .teacher-layout { grid-template-columns: minmax(0, 1fr) 320px; gap: 22px; font-size: 15px; }
 .review-card { padding: 20px 22px; }
 .review-head {
