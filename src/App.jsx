@@ -23,6 +23,9 @@ const SIX_W = [
   ['why', '왜?', '예: 체육대회 연습을 위해서'],
 ];
 
+// 기사의 호수. issue 필드가 없는 옛 기사는 현재 호수로 본다.
+const issueOf = (a, room) => String(a.issue ?? room.issue);
+
 const session = {
   get(k) { try { return sessionStorage.getItem(`cn-${k}`) || ''; } catch { return ''; } },
   set(k, v) { try { v ? sessionStorage.setItem(`cn-${k}`, v) : sessionStorage.removeItem(`cn-${k}`); } catch {} },
@@ -290,7 +293,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted }) {
       await addDoc(collection(db, 'rooms', room.code, 'articles'), {
         type, title: title.trim(), subtitle: subtitle.trim(), body: body.trim(),
         photo, photoCaption: photoCaption.trim(), author: studentName || '이름 없음',
-        status: 'pending', order: Date.now(), createdAt: serverTimestamp(),
+        status: 'pending', issue: String(room.issue), order: Date.now(), createdAt: serverTimestamp(),
       });
       setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption(''); setSix({});
       onSubmitted();
@@ -375,6 +378,11 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   const [polish, setPolish] = useState(null); // {id, before, after}
   const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [newStudent, setNewStudent] = useState('');
+  const [editingStudent, setEditingStudent] = useState(null); // {idx, value}
+  const [archive, setArchive] = useState(null); // null | 'all' | 호수 문자열
+  const [archiveSize, setArchiveSize] = useState(null);
+  const [includeCurrent, setIncludeCurrent] = useState(true);
   const loggedIn = Boolean(room && proof);
 
   useEffect(() => {
@@ -418,11 +426,17 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
 
   const roomRef = doc(db, 'rooms', room.code);
   const artRef = (id) => doc(db, 'rooms', room.code, 'articles', id);
+  const currentIssue = String(room.issue);
+  const currentArticles = articles.filter((a) => issueOf(a, room) === currentIssue);
   const counts = {
-    pending: articles.filter((a) => a.status === 'pending').length,
-    approved: articles.filter((a) => a.status === 'approved').length,
-    rejected: articles.filter((a) => a.status === 'rejected').length,
+    pending: currentArticles.filter((a) => a.status === 'pending').length,
+    approved: currentArticles.filter((a) => a.status === 'approved').length,
+    rejected: currentArticles.filter((a) => a.status === 'rejected').length,
   };
+  const publishedIssues = [...(room.publishedIssues || [])]
+    .sort((x, y) => Number(x.issue) - Number(y.issue));
+  const approvedCountOf = (issue) =>
+    articles.filter((a) => a.status === 'approved' && issueOf(a, room) === String(issue)).length;
 
   const setStatus = async (a, status) => {
     try { await teacherUpdate(artRef(a.id), { status }, proof); }
@@ -430,9 +444,9 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   };
 
   const move = async (idx, dir) => {
-    const other = articles[idx + dir];
+    const other = currentArticles[idx + dir];
     if (!other) return;
-    const a = articles[idx];
+    const a = currentArticles[idx];
     try {
       await teacherUpdate(artRef(a.id), { order: other.order }, proof);
       await teacherUpdate(artRef(other.id), { order: a.order }, proof);
@@ -448,13 +462,78 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
     } catch (e) { showToast(`삭제 실패: ${e.message}`); }
   };
 
-  const saveStudents = async () => {
-    const students = studentsText.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+  const saveStudentsList = async (students, msg) => {
     try {
       await teacherUpdate(roomRef, { students }, proof);
       onRoomChange({ students });
-      showToast(`학생 명단 ${students.length}명을 저장했어요.`);
-    } catch (e) { showToast(`명단 저장 실패: ${e.message}`); }
+      setStudentsText(students.join('\n'));
+      showToast(msg);
+      return true;
+    } catch (e) { showToast(`명단 저장 실패: ${e.message}`); return false; }
+  };
+
+  const saveStudents = async () => {
+    const students = [...new Set(
+      studentsText.split(/[\n,]/).map((s) => s.trim()).filter(Boolean))];
+    await saveStudentsList(students, `학생 명단 ${students.length}명을 저장했어요.`);
+  };
+
+  const addStudent = async () => {
+    const name = newStudent.trim();
+    if (!name) { showToast('추가할 학생 이름을 입력해 주세요.'); return; }
+    const students = room.students || [];
+    if (students.includes(name)) { showToast(`'${name}'은(는) 이미 명단에 있어요.`); return; }
+    if (await saveStudentsList([...students, name], `'${name}' 학생을 명단에 추가했어요.`)) {
+      setNewStudent('');
+    }
+  };
+
+  const renameStudent = async () => {
+    const name = editingStudent.value.trim();
+    const students = room.students || [];
+    if (!name) { showToast('이름을 입력해 주세요.'); return; }
+    if (students.some((n, i) => n === name && i !== editingStudent.idx)) {
+      showToast(`'${name}'은(는) 이미 명단에 있어요.`); return;
+    }
+    const next = students.map((n, i) => (i === editingStudent.idx ? name : n));
+    if (await saveStudentsList(next, `이름을 '${name}'(으)로 바꿨어요.`)) {
+      setEditingStudent(null);
+    }
+  };
+
+  const deleteStudent = async (idx) => {
+    const students = room.students || [];
+    if (!confirm(`'${students[idx]}' 학생을 명단에서 지울까요?`)) return;
+    await saveStudentsList(
+      students.filter((_, i) => i !== idx),
+      `'${students[idx]}' 학생을 명단에서 지웠어요.`);
+  };
+
+  // 현재 호를 발행 기록으로 남기고 다음 호를 시작한다. 코드·명단은 그대로.
+  const publishNext = async () => {
+    const nextIssue = String(Number(currentIssue) + 1);
+    const warn = counts.pending > 0
+      ? `\n검토 중 기사 ${counts.pending}건은 제${currentIssue}호에 남고 다음 호 지면에는 나오지 않아요.`
+      : '';
+    if (!confirm(`제${currentIssue}호를 발행하고 제${nextIssue}호를 시작할까요?${warn}`)) return;
+    setBusy(true);
+    try {
+      // issue 필드 없는 옛 기사를 현재 호로 귀속
+      for (const a of articles.filter((x) => x.issue == null)) {
+        await teacherUpdate(artRef(a.id), { issue: currentIssue }, proof);
+      }
+      const record = { issue: currentIssue, date: room.date };
+      const nextPublished = [
+        ...publishedIssues.filter((r) => String(r.issue) !== currentIssue), record,
+      ];
+      const data = {
+        publishedIssues: nextPublished, issue: nextIssue, date: todaySeoul(),
+      };
+      await teacherUpdate(roomRef, data, proof);
+      onRoomChange(data);
+      showToast(`제${currentIssue}호를 발행했어요. 이제 제${nextIssue}호 기사를 받아요.`);
+    } catch (e) { showToast(`발행 실패: ${e.message}`); }
+    finally { setBusy(false); }
   };
 
   const runPolish = async (a) => {
@@ -486,19 +565,60 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
     } catch (e) { showToast(`수정 실패: ${e.message}`); }
   };
 
+  // 지난 신문 보기 (선생님 로그인 후에만)
+  if (archive) {
+    const size = archiveSize || room.size || 'A3';
+    const sheets = archive === 'all'
+      ? [
+          ...publishedIssues.map((r) => ({ issue: String(r.issue), date: r.date })),
+          ...(includeCurrent ? [{ issue: currentIssue, date: room.date }] : []),
+        ]
+      : [publishedIssues.find((r) => String(r.issue) === archive)
+          || { issue: archive, date: room.date }];
+    return (
+      <main>
+        <div className="row no-print preview-tools archive-tools">
+          <button onClick={() => setArchive(null)}>편집 화면으로 돌아가기</button>
+          <label>지면 크기
+            <select value={size} onChange={(e) => setArchiveSize(e.target.value)}>
+              <option value="A3">A3 벽신문</option>
+              <option value="A4">A4</option>
+            </select>
+          </label>
+          <button className="primary" onClick={() => window.print()}>
+            {archive === 'all' ? '모든 신문 인쇄 · PDF 저장' : `제${archive}호 인쇄 · PDF 저장`}
+          </button>
+          <span className="hint">
+            {archive === 'all'
+              ? `제${sheets[0]?.issue}호부터 ${sheets.length}개 호를 순서대로, 호마다 새 쪽으로 인쇄해요. 인쇄 창에서 'PDF로 저장'을 고르세요.`
+              : `인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장'을 고르면 돼요.`}
+          </span>
+        </div>
+        <style>{`@media print { @page { size: ${size} portrait; margin: 10mm; } }`}</style>
+        <div className="archive-sheets">
+          {sheets.map((sh) => (
+            <Sheet key={sh.issue} room={room} issue={sh.issue} date={sh.date} size={size}
+              articles={articles.filter(
+                (a) => a.status === 'approved' && issueOf(a, room) === sh.issue)} />
+          ))}
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main className="teacher-layout">
       <section className="card review-card">
         <div className="review-head">
-          <h2>제출 기사 검토</h2>
+          <h2>제{currentIssue}호 제출 기사 검토</h2>
           <div className="count-chips">
             <span className="count-chip pending">검토 중 <strong>{counts.pending}</strong></span>
             <span className="count-chip approved">승인 <strong>{counts.approved}</strong></span>
             <span className="count-chip rejected">반려 <strong>{counts.rejected}</strong></span>
           </div>
         </div>
-        {articles.length === 0 && <p className="hint">아직 제출된 기사가 없어요. 참여 코드 <strong>{room.code}</strong>를 학생들에게 알려 주세요.</p>}
-        {articles.map((a, i) => (
+        {currentArticles.length === 0 && <p className="hint">제{currentIssue}호에 아직 제출된 기사가 없어요. 참여 코드 <strong>{room.code}</strong>를 학생들에게 알려 주세요.</p>}
+        {currentArticles.map((a, i) => (
           <article key={a.id} className={`article-row ${a.status}`}>
             <div className="article-head">
               <span className={`badge ${a.status}`}>
@@ -552,11 +672,74 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
 
       <aside className="teacher-side">
         <section className="card side-card">
-          <h3>학생 명단 (한 줄에 한 명, 붙여넣기 가능)</h3>
-          <textarea rows={8} value={studentsText} onChange={(e) => setStudentsText(e.target.value)}
-            placeholder={'김민준\n이서연\n박지호'} />
-          <button className="primary" onClick={saveStudents}>명단 저장</button>
-          <p className="hint">저장하면 학생 입장 화면에서 이름을 고를 수 있어요.</p>
+          <h3>학생 명단 {(room.students || []).length}명</h3>
+          <div className="row roster-add">
+            <input value={newStudent} placeholder="추가할 학생 이름"
+              onChange={(e) => setNewStudent(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && addStudent()} />
+            <button className="primary" onClick={addStudent}>추가</button>
+          </div>
+          {(room.students || []).length === 0
+            ? <p className="hint">아직 명단이 없어요. 이름을 추가하면 학생 입장 화면에서 고를 수 있어요.</p>
+            : (
+              <ul className="roster-list">
+                {(room.students || []).map((n, i) => (
+                  <li key={`${n}-${i}`}>
+                    {editingStudent?.idx === i ? (
+                      <>
+                        <input value={editingStudent.value} autoFocus
+                          onChange={(e) => setEditingStudent({ idx: i, value: e.target.value })}
+                          onKeyDown={(e) => e.key === 'Enter' && renameStudent()} />
+                        <button className="primary" onClick={renameStudent}>저장</button>
+                        <button onClick={() => setEditingStudent(null)}>취소</button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="roster-name">{n}</span>
+                        <button onClick={() => setEditingStudent({ idx: i, value: n })}>수정</button>
+                        <button className="danger" onClick={() => deleteStudent(i)}>삭제</button>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          <details className="roster-bulk">
+            <summary>명단 한 번에 붙여넣기</summary>
+            <textarea rows={8} value={studentsText} onChange={(e) => setStudentsText(e.target.value)}
+              placeholder={'한 줄에 한 명씩\n김민준\n이서연\n박지호'} />
+            <button className="primary" onClick={saveStudents}>붙여넣은 명단 저장</button>
+          </details>
+        </section>
+        <section className="card side-card archive-card">
+          <h3>발행과 지난 신문</h3>
+          <p className="hint">지금은 제{currentIssue}호를 만드는 중이에요. 발행하면 참여 코드와 명단은 그대로 두고 다음 호가 시작돼요.</p>
+          <button className="primary publish-btn" disabled={busy} onClick={publishNext}>
+            제{currentIssue}호 발행하고 다음 호 시작
+          </button>
+          {publishedIssues.length === 0
+            ? <p className="hint">아직 발행한 신문이 없어요. 첫 호를 발행하면 여기에 지난 신문이 쌓여요.</p>
+            : (
+              <ul className="archive-list">
+                {publishedIssues.map((r) => (
+                  <li key={r.issue}>
+                    <button onClick={() => setArchive(String(r.issue))}>
+                      제{r.issue}호 보기
+                    </button>
+                    <span className="hint">{r.date} · 기사 {approvedCountOf(r.issue)}건</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          <label className="check-row">
+            <input type="checkbox" checked={includeCurrent}
+              onChange={(e) => setIncludeCurrent(e.target.checked)} />
+            만드는 중인 제{currentIssue}호도 포함
+          </label>
+          <button className="big archive-all-btn" onClick={() => setArchive('all')}>
+            모든 신문 PDF로 보내기
+          </button>
+          <p className="hint">발행한 모든 호{includeCurrent ? '와 만드는 중인 호' : ''}를 순서대로 한 파일로 저장해요.</p>
         </section>
         <section className="card side-card">
           <h3>AI 다듬기 설정</h3>
@@ -586,10 +769,30 @@ function Preview({ room }) {
     const q = query(collection(db, 'rooms', room.code, 'articles'), orderBy('order'));
     return onSnapshot(q, (snap) =>
       setArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-        .filter((a) => a.status === 'approved')));
-  }, [room.code]);
+        .filter((a) => a.status === 'approved' && issueOf(a, room) === String(room.issue))));
+  }, [room.code, room.issue]);
 
+  return (
+    <main>
+      <div className="row no-print preview-tools">
+        <label>지면 크기
+          <select value={size} onChange={(e) => setSize(e.target.value)}>
+            <option value="A3">A3 벽신문</option>
+            <option value="A4">A4</option>
+          </select>
+        </label>
+        <button className="primary" onClick={() => window.print()}>인쇄 · PDF 저장</button>
+        <span className="hint">인쇄 창에서 용지 크기를 {size}로 맞추고 'PDF로 저장'을 고르면 돼요.</span>
+      </div>
+      <style>{`@media print { @page { size: ${size} portrait; margin: 10mm; } }`}</style>
+      <Sheet room={room} issue={String(room.issue)} date={room.date} size={size}
+        articles={articles} showCode />
+    </main>
+  );
+}
 
+/* 신문 한 호 지면. 현재 호 미리보기와 지난 신문 보기가 함께 쓴다. */
+function Sheet({ room, issue, date, size, articles, showCode = false }) {
   const { lead, general, shorts } = useMemo(() => {
     const sorted = [...articles];
     const leadIdx = sorted.findIndex((a) => a.photo) >= 0
@@ -605,84 +808,70 @@ function Preview({ room }) {
   }, [articles]);
 
   return (
-    <main>
-      <div className="row no-print preview-tools">
-        <label>지면 크기
-          <select value={size} onChange={(e) => setSize(e.target.value)}>
-            <option value="A3">A3 벽신문</option>
-            <option value="A4">A4</option>
-          </select>
-        </label>
-        <button className="primary" onClick={() => window.print()}>인쇄 · PDF 저장</button>
-        <span className="hint">인쇄 창에서 용지 크기를 {size}로 맞추고 'PDF로 저장'을 고르면 돼요.</span>
-      </div>
-      <style>{`@media print { @page { size: ${size} portrait; margin: 10mm; } }`}</style>
+    <div className={`sheet ${size.toLowerCase()}`}>
+      <header className="masthead">
+        <div className="masthead-meta">
+          <span>제{issue}호</span><span>{date}</span>
+          {showCode && <span>참여 코드 {room.code}</span>}
+        </div>
+        <h1>{room.name}</h1>
+        <div className="masthead-rule" />
+      </header>
 
-      <div className={`sheet ${size.toLowerCase()}`}>
-        <header className="masthead">
-          <div className="masthead-meta">
-            <span>제{room.issue}호</span><span>{room.date}</span><span>참여 코드 {room.code}</span>
-          </div>
-          <h1>{room.name}</h1>
-          <div className="masthead-rule" />
-        </header>
+      {articles.length === 0 && (
+        <p className="empty-sheet">이 호에는 승인된 기사가 없어요.</p>
+      )}
 
-        {articles.length === 0 && (
-          <p className="empty-sheet">아직 승인된 기사가 없어요. 선생님 편집 화면에서 기사를 승인하면 지면이 채워져요.</p>
-        )}
+      {lead && (
+        <article className="lead-article">
+          <span className="kicker">{lead.type}</span>
+          <h2>{lead.title}</h2>
+          {lead.subtitle && <p className="lead-subtitle">{lead.subtitle}</p>}
+          <p className="byline">{lead.author} 기자</p>
+          {lead.photo && (
+            <figure>
+              <img src={lead.photo} alt={lead.photoCaption || lead.title} />
+              {lead.photoCaption && <figcaption>{lead.photoCaption}</figcaption>}
+            </figure>
+          )}
+          {lead.body.split(/\n+/).map((p, i) => <p key={i} className="body-text">{p}</p>)}
+        </article>
+      )}
 
-        {lead && (
-          <article className="lead-article">
-            <span className="kicker">{lead.type}</span>
-            <h2>{lead.title}</h2>
-            {lead.subtitle && <p className="lead-subtitle">{lead.subtitle}</p>}
-            <p className="byline">{lead.author} 기자</p>
-            {lead.photo && (
+      <div className="columns">
+        {general.map((a) => (
+          <article key={a.id} className="general-article">
+            <span className="kicker">{a.type}</span>
+            <h3>{a.title}</h3>
+            {a.subtitle && <p className="subtitle">{a.subtitle}</p>}
+            <p className="byline">{a.author} 기자</p>
+            {a.photo && (
               <figure>
-                <img src={lead.photo} alt={lead.photoCaption || lead.title} />
-                {lead.photoCaption && <figcaption>{lead.photoCaption}</figcaption>}
+                <img src={a.photo} alt={a.photoCaption || a.title} />
+                {a.photoCaption && <figcaption>{a.photoCaption}</figcaption>}
               </figure>
             )}
-            {lead.body.split(/\n+/).map((p, i) => <p key={i} className="body-text">{p}</p>)}
+            {a.body.split(/\n+/).map((p, i) => <p key={i} className="body-text">{p}</p>)}
           </article>
-        )}
-
-        <div className="columns">
-          {general.map((a) => (
-            <article key={a.id} className="general-article">
-              <span className="kicker">{a.type}</span>
-              <h3>{a.title}</h3>
-              {a.subtitle && <p className="subtitle">{a.subtitle}</p>}
-              <p className="byline">{a.author} 기자</p>
-              {a.photo && (
-                <figure>
-                  <img src={a.photo} alt={a.photoCaption || a.title} />
-                  {a.photoCaption && <figcaption>{a.photoCaption}</figcaption>}
-                </figure>
-              )}
-              {a.body.split(/\n+/).map((p, i) => <p key={i} className="body-text">{p}</p>)}
-            </article>
-          ))}
-
-        </div>
-
-        {shorts.length > 0 && (
-          <section className="shorts-strip">
-            <h3>짧은 소식</h3>
-            <div className="shorts-grid">
-              {shorts.map((a) => (
-                <article key={a.id}>
-                  <strong>{a.title}</strong>
-                  <p>{a.body}</p>
-                  <span className="byline">{a.author} 기자</span>
-                </article>
-              ))}
-            </div>
-          </section>
-        )}
-
-        <footer className="sheet-footer">{room.name} 제{room.issue}호 · {room.date} 발행</footer>
+        ))}
       </div>
-    </main>
+
+      {shorts.length > 0 && (
+        <section className="shorts-strip">
+          <h3>짧은 소식</h3>
+          <div className="shorts-grid">
+            {shorts.map((a) => (
+              <article key={a.id}>
+                <strong>{a.title}</strong>
+                <p>{a.body}</p>
+                <span className="byline">{a.author} 기자</span>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <footer className="sheet-footer">{room.name} 제{issue}호 · {date} 발행</footer>
+    </div>
   );
 }
