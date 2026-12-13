@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
   onSnapshot, query, where, writeBatch, getCountFromServer,
-  serverTimestamp,
+  serverTimestamp, deleteField,
 } from 'firebase/firestore';
 import {
   db, initError, ensureAnonymousAuth, watchAuth, signInWithGoogle, signOutTeacher,
@@ -34,12 +34,30 @@ const byOrder = (a, b) => (Number(a?.order) || 0) - (Number(b?.order) || 0);
 // Firestore 문서 형태가 예상과 달라도(옛 방, 수동 수정 등) 화면이
 // 통째로 죽지 않게 배열·문자열로 정규화해서 쓴다.
 const asArray = (v) => (Array.isArray(v) ? v : []);
-const studentsOf = (room) => asArray(room?.students).filter((n) => typeof n === 'string' && n);
+const studentsOf = (room) => [...new Set(
+  asArray(room?.students)
+    .filter((n) => typeof n === 'string')
+    .map((n) => n.trim())
+    .filter(Boolean)
+    .map((n) => n.slice(0, 20)),
+)];
 const publishedOf = (room) => asArray(room?.publishedIssues)
   .filter((r) => r && typeof r === 'object' && r.issue != null)
   .map((r) => ({ issue: String(r.issue), date: String(r.date || '') }))
   .sort((x, y) => Number(x.issue) - Number(y.issue));
 const textOf = (v, fallback = '') => (v == null ? fallback : String(v));
+// 호수 입력 검증: 1~999 숫자만 허용한다(NaN호 방지).
+const validIssueInput = (v) => /^[1-9]\d{0,2}$/.test(String(v ?? '').trim());
+// 학생 화면 오류는 원시 메시지 대신 조치 문구로 보여 준다.
+function studentError(e, action) {
+  if (e?.code === 'permission-denied') {
+    return `${action}이(가) 막혔어요. 참여 코드와 이름을 확인하고, 그래도 안 되면 선생님께 알려 주세요.`;
+  }
+  if (e?.code === 'unavailable' || /network|offline/i.test(e?.message || '')) {
+    return '인터넷 연결이 불안정해요. 와이파이를 확인하고 다시 눌러 주세요.';
+  }
+  return `${action}에 실패했어요. 잠시 뒤 다시 해 보고, 계속 안 되면 선생님께 알려 주세요.`;
+}
 
 // 렌더 중 예외가 나도 칠판 배경만 남는 빈 화면이 되지 않게 안내를 띄운다.
 export class ErrorBoundary extends React.Component {
@@ -53,7 +71,10 @@ export class ErrorBoundary extends React.Component {
         <h2>화면을 여는 중 문제가 생겼어요</h2>
         <p>새로고침하면 대부분 해결돼요. 계속 이 화면이 나오면 아래 오류 내용을 선생님께 알려 주세요.</p>
         <button className="primary" onClick={() => window.location.reload()}>새로고침하기</button>
-        <p className="hint">{String(this.state.error?.message || this.state.error)}</p>
+        <details>
+          <summary>오류 내용 보기 (선생님께 보여 주세요)</summary>
+          <p className="hint">{String(this.state.error?.message || this.state.error)}</p>
+        </details>
       </main>
     );
   }
@@ -163,6 +184,10 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
       const snap = await getDoc(doc(db, 'rooms', code));
       if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); return; }
       const data = snap.data();
+      if (!data.ownerUid) {
+        showToast('옛 방식 방이라 선생님 관리를 할 수 없어요. 학생 입장은 되지만 승인·발행은 안 되니, 새 방을 만들어 주세요.');
+        return;
+      }
       if (data.ownerUid !== uid) {
         showToast('이 방은 지금 구글 계정의 방이 아니에요. 내 방 목록에 있는 방만 열 수 있어요.');
         return;
@@ -184,13 +209,36 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
   const saveEdit = async (r) => {
     const name = editForm.name.trim();
     const issue = editForm.issue.trim();
+    const currentIssue = String(r.issue ?? '1');
     if (!name || name.length > 40) { showToast('신문 이름은 1~40자로 입력해 주세요.'); return; }
-    if (!/^\d+$/.test(issue) || Number(issue) < 1) { showToast('호수는 1 이상의 숫자로 입력해 주세요.'); return; }
+    if (!validIssueInput(issue)) { showToast('호수는 1~999 숫자로 입력해 주세요.'); return; }
     if (!editForm.date) { showToast('날짜를 골라 주세요.'); return; }
+    // 이미 발행한 호수로 바꾸면 그 호 기사와 섞이므로 막는다.
+    if (issue !== currentIssue
+      && publishedOf(r).some((rec) => rec.issue === issue)) {
+      showToast(`제${issue}호는 이미 발행한 호예요. 발행한 호수와 겹치지 않게 해 주세요.`);
+      return;
+    }
     const data = { name, size: editForm.size, issue, date: editForm.date };
     setBusyCode(r.code);
     try {
-      await updateDoc(doc(db, 'rooms', r.code), data);
+      // 호수를 바꾸면 지금 호 기사는 그 호에 남아 검토 목록에서 사라진다.
+      if (issue !== currentIssue) {
+        const col = collection(db, 'rooms', r.code, 'articles');
+        const countSnap = await getCountFromServer(
+          publishedOf(r).length === 0
+            ? query(col)
+            : query(col, where('issue', '==', currentIssue)));
+        const n = countSnap.data().count;
+        if (n > 0 && !confirm(
+          `제${currentIssue}호 기사 ${n}건은 제${currentIssue}호에 그대로 남아, `
+          + `호수를 제${issue}호로 바꾸면 검토 목록에서 보이지 않아요. `
+          + '발행으로 호수를 올리는 게 안전해요. 그래도 바꿀까요?')) {
+          return;
+        }
+      }
+      // 옛 teacherProof 필드가 남아 있으면 규칙이 거부하므로 함께 지운다.
+      await updateDoc(doc(db, 'rooms', r.code), { ...data, teacherProof: deleteField() });
       setRooms((list) => list.map((x) => (x.code === r.code ? { ...x, ...data } : x)));
       rememberTeacherRoom(r.code, name);
       setEditingCode(''); setEditForm(null);
@@ -202,18 +250,29 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
     } finally { setBusyCode(''); }
   };
 
-  // 방 삭제: 기사(배치) → private 문서 → 방 문서 순서로 지운다.
+  // 방 삭제: 먼저 방을 닫아 새 제출을 막고, 기사(배치) → private 문서 →
+  // 방 문서 순서로 지운다. 지우는 도중 들어온 기사가 남지 않게 기사
+  // 서브컬렉션을 비어 있을 때까지 다시 확인하며 지운다.
   // private 삭제는 규칙 재게시 전에는 거부될 수 있어, 실패해도 방 삭제는
   // 계속한다(읽기 차단된 고아 문서만 남고 방·기사는 지워진다).
   const deleteRoom = async (r) => {
     if (confirmName.trim() !== r.name) return;
     setBusyCode(r.code);
     try {
-      const snap = await getDocs(collection(db, 'rooms', r.code, 'articles'));
-      for (let i = 0; i < snap.docs.length; i += 400) {
-        const batch = writeBatch(db);
-        snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
-        await batch.commit();
+      try {
+        await updateDoc(doc(db, 'rooms', r.code),
+          { status: 'closed', teacherProof: deleteField() });
+      } catch { /* 닫기 실패해도 삭제는 계속한다 */ }
+      let deletedArticles = 0;
+      for (let round = 0; round < 10; round++) {
+        const snap = await getDocs(collection(db, 'rooms', r.code, 'articles'));
+        if (snap.empty) break;
+        deletedArticles += snap.size;
+        for (let i = 0; i < snap.docs.length; i += 400) {
+          const batch = writeBatch(db);
+          snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+        }
       }
       let privateLeft = false;
       for (const id of ['teacher', 'claim']) {
@@ -226,8 +285,8 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
       setDeletingCode(''); setConfirmName('');
       onDeleted?.(r.code);
       showToast(privateLeft
-        ? `'${r.name}' 방과 기사 ${snap.size}건을 지웠어요. (옛 비밀번호 문서는 규칙 재게시 후 완전히 지워져요.)`
-        : `'${r.name}' 방과 기사 ${snap.size}건을 지웠어요.`);
+        ? `'${r.name}' 방과 기사 ${deletedArticles}건을 지웠어요. (옛 비밀번호 문서는 규칙 재게시 후 완전히 지워져요.)`
+        : `'${r.name}' 방과 기사 ${deletedArticles}건을 지웠어요.`);
     } catch (e) {
       showToast(e?.code === 'permission-denied'
         ? '삭제가 거부됐어요. 이 방의 주인 계정인지 확인해 주세요.'
@@ -314,7 +373,8 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
                 </div>
                 <p className="hint">
                   참여 코드 {r.code}는 바뀌지 않아요.
-                  호수를 바꾸면 학생 제출이 그 호수로 들어가니, 발행한 호와 겹치지 않게 해 주세요.
+                  호수는 발행 버튼으로 올리는 게 안전해요. 여기서 바꾸면 지금 호 기사가
+                  검토 목록에서 사라질 수 있고, 이미 발행한 호수로는 바꿀 수 없어요.
                 </p>
                 <div className="my-room-actions">
                   <button type="button" className="primary" disabled={busy}
@@ -536,6 +596,14 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
       showToast('신문 이름을 입력해 주세요.');
       return;
     }
+    if (!validIssueInput(form.issue)) {
+      showToast('호수는 1~999 숫자로 입력해 주세요.');
+      return;
+    }
+    if (!form.date) {
+      showToast('날짜를 골라 주세요.');
+      return;
+    }
     setBusy(true);
     try {
       for (let attempt = 0; attempt < 5; attempt++) {
@@ -543,7 +611,7 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
         const roomRef = doc(db, 'rooms', code);
         if ((await getDoc(roomRef)).exists()) continue;
         const data = {
-          name: form.name.trim(), issue: form.issue || '1', date: form.date,
+          name: form.name.trim(), issue: form.issue.trim(), date: form.date,
           size: form.size, students: [], status: 'open', createdAt: serverTimestamp(),
           ownerUid: authUser.uid,
         };
@@ -566,9 +634,14 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
     setBusy(true);
     try {
       const snap = await getDoc(doc(db, 'rooms', code));
-      if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); setJoinRoom(null); return; }
-      setJoinRoom({ code, ...snap.data() });
-    } catch (e) { showToast(`방 찾기 실패: ${e.message}`); }
+      if (!snap.exists()) { showToast('그 코드의 방이 없어요. 코드를 다시 확인해 주세요.'); setJoinRoom(null); return; }
+      const data = snap.data();
+      if (data.status === 'closed') {
+        showToast('이 방은 닫혔어요. 선생님께 새 참여 코드를 받아 주세요.');
+        setJoinRoom(null); return;
+      }
+      setJoinRoom({ code, ...data });
+    } catch (e) { showToast(studentError(e, '방 찾기')); }
     finally { setBusy(false); }
   };
 
@@ -597,7 +670,8 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
             <h3>새 신문 방 만들기</h3>
             <label>신문 이름<input value={form.name} onChange={set('name')} /></label>
             <div className="row">
-              <label>호수<input value={form.issue} onChange={set('issue')} inputMode="numeric" /></label>
+              <label>호수<input value={form.issue} inputMode="numeric"
+                onChange={(e) => setForm({ ...form, issue: e.target.value.replace(/\D/g, '').slice(0, 3) })} /></label>
               <label>날짜<input type="date" value={form.date} onChange={set('date')} /></label>
               <label>지면 크기
                 <select value={form.size} onChange={set('size')}>
@@ -625,9 +699,12 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
         {joinRoom && (
           <>
             <p className="hint"><strong>{joinRoom.name} 제{joinRoom.issue}호</strong> 방을 찾았어요. 내 이름을 골라 주세요.</p>
-            {joinRoom.students?.length > 0 ? (
+            {!joinRoom.ownerUid && (
+              <p className="hint">옛 방식 방이에요. 기사는 낼 수 있지만 선생님 승인이 안 될 수 있으니 선생님께 알려 주세요.</p>
+            )}
+            {studentsOf(joinRoom).length > 0 ? (
               <div className="name-grid">
-                {joinRoom.students.map((n) => (
+                {studentsOf(joinRoom).map((n) => (
                   <button key={n} className={joinName === n ? 'chip on' : 'chip'} onClick={() => setJoinName(n)}>{n}</button>
                 ))}
               </div>
@@ -711,7 +788,13 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
       const snap = await getDoc(doc(db, 'rooms', room.code));
       if (!snap.exists()) throw new Error('방을 찾을 수 없어요. 선생님께 참여 코드를 다시 확인해 주세요.');
       const fresh = snap.data();
+      if (fresh.status === 'closed') {
+        throw new Error('이 방은 닫혔어요. 선생님께 새 참여 코드를 받아 주세요.');
+      }
       const freshIssue = String(fresh.issue ?? room.issue);
+      if (!validIssueInput(freshIssue)) {
+        throw new Error('방 호수가 올바르지 않아요. 선생님께 알려 주세요.');
+      }
       if (freshIssue !== String(room.issue)) {
         onRoomChange?.(fresh);
         seenIssueRef.current = freshIssue;
@@ -719,12 +802,16 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
       }
       await addDoc(collection(db, 'rooms', room.code, 'articles'), {
         type, title: title.trim(), subtitle: subtitle.trim(), body: body.trim(),
-        photo, photoCaption: photoCaption.trim(), author: studentName || '이름 없음',
+        photo, photoCaption: photoCaption.trim(),
+        author: (studentName || '이름 없음').trim().slice(0, 20),
         status: 'pending', issue: freshIssue, order: Date.now(), createdAt: serverTimestamp(),
       });
       setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption(''); setSix({});
       onSubmitted();
-    } catch (e) { showToast(`제출 실패: ${e.message}`); }
+    } catch (e) {
+      // 위에서 만든 안내 문구는 그대로, 그 외 오류는 친절한 문구로 바꾼다.
+      showToast(e?.code ? studentError(e, '기사 제출') : e.message);
+    }
     finally { setBusy(false); }
   };
 
@@ -911,6 +998,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       const snap = await getDoc(doc(db, 'rooms', c));
       if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); return; }
       const data = snap.data();
+      if (!data.ownerUid) {
+        showToast('옛 방식 방이라 선생님 관리를 할 수 없어요. 학생 입장은 되지만 승인·발행은 안 되니, 새 방을 만들어 주세요.');
+        return;
+      }
       if (data.ownerUid !== authUser.uid) {
         showToast('이 방은 지금 구글 계정의 방이 아니에요. 내 방 목록에 있는 방만 열 수 있어요.');
         return;
@@ -958,7 +1049,11 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const roomRef = doc(db, 'rooms', room.code);
   const artRef = (id) => doc(db, 'rooms', room.code, 'articles', id);
   // 주인(구글 uid)이므로 증명 없이 쓴다. 규칙이 ownerUid를 대조한다.
-  const writeDoc = async (ref, data) => { await updateDoc(ref, data); };
+  // 옛 문서에 teacherProof 필드가 남아 있으면 규칙이 거부하므로,
+  // 모든 주인 쓰기에서 그 필드를 함께 지운다.
+  const writeDoc = async (ref, data) => {
+    await updateDoc(ref, { ...data, teacherProof: deleteField() });
+  };
   const visibleArticles = articles.filter((a) => issueOf(a, room) === visibleIssue);
   const currentArticles = isPastEdit ? [] : visibleArticles;
   const counts = {
@@ -1057,6 +1152,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
 
   // 현재 호를 발행 기록으로 남기고 다음 호를 시작한다. 코드·명단은 그대로.
   const publishNext = async () => {
+    if (!validIssueInput(currentIssue) || Number(currentIssue) >= 999) {
+      showToast('현재 호수가 올바르지 않아요. 방 목록에서 방 정보의 호수를 1~998 숫자로 고쳐 주세요.');
+      return;
+    }
     const nextIssue = String(Number(currentIssue) + 1);
     const currentPending = currentArticles.filter((a) => a.status === 'pending').length;
     const warn = currentPending > 0
