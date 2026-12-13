@@ -75,6 +75,15 @@ function urlParam(name) {
 }
 const roomLink = (kind, code) =>
   `${window.location.origin}${window.location.pathname}?${kind}=${code}`;
+// 인용구: 직접 입력이 있으면 그걸, 없으면 본문 첫 문장에서 자동 발췌한다.
+const quoteOf = (a) => {
+  const q = textOf(a?.quote).trim();
+  if (q) return q.slice(0, 120);
+  const body = textOf(a?.body).trim();
+  if (!body) return '';
+  const first = body.split(/(?<=[.!?。])\s+/)[0].trim();
+  return first.length > 60 ? `${first.slice(0, 60).trim()}…` : first;
+};
 // 호수 입력 검증: 1~999 숫자만 허용한다(NaN호 방지).
 const validIssueInput = (v) => /^[1-9]\d{0,2}$/.test(String(v ?? '').trim());
 // 학생 화면 오류는 원시 메시지 대신 조치 문구로 보여 준다.
@@ -783,6 +792,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
   const [body, setBody] = useState('');
   const [photo, setPhoto] = useState('');
   const [photoCaption, setPhotoCaption] = useState('');
+  const [quote, setQuote] = useState('');
   const [busy, setBusy] = useState(false);
   const [issueNotice, setIssueNotice] = useState('');
   const seenIssueRef = useRef(String(room.issue));
@@ -853,13 +863,23 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
         seenIssueRef.current = freshIssue;
         setIssueNotice(`선생님이 새 호를 시작했어요. 이 기사는 제${freshIssue}호로 제출돼요.`);
       }
-      await addDoc(collection(db, 'rooms', room.code, 'articles'), {
+      const payload = {
         type, title: title.trim(), subtitle: subtitle.trim(), body: body.trim(),
+        quote: quote.trim().slice(0, 120),
         photo, photoCaption: photoCaption.trim(),
         author: (studentName || '이름 없음').trim().slice(0, 20),
         status: 'pending', issue: freshIssue, order: Date.now(), createdAt: serverTimestamp(),
-      });
-      setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption(''); setSix({});
+      };
+      try {
+        await addDoc(collection(db, 'rooms', room.code, 'articles'), payload);
+      } catch (e) {
+        // 규칙 재게시 전에는 인용구 필드가 거부될 수 있어, 그때만 빼고 다시 낸다.
+        if (e?.code !== 'permission-denied' || !payload.quote) throw e;
+        const { quote: _dropped, ...withoutQuote } = payload;
+        await addDoc(collection(db, 'rooms', room.code, 'articles'), withoutQuote);
+        showToast('기사는 제출됐어요. 인용구는 선생님이 규칙을 게시한 뒤부터 저장돼요.');
+      }
+      setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption(''); setQuote(''); setSix({});
       onSubmitted();
     } catch (e) {
       // 위에서 만든 안내 문구는 그대로, 그 외 오류는 친절한 문구로 바꾼다.
@@ -887,6 +907,8 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
           <li>제출</li>
         </ol>
       </div>
+      <div className="write-columns">
+      <div className="write-form">
       <section className="card step-card">
         <h3><span className="step-num">1</span> 기사 종류 고르기</h3>
         <div className="row wrap type-row">
@@ -912,6 +934,9 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
           placeholder="눈에 띄는 제목을 써 보세요" maxLength={60} /></label>
         <label>부제<input value={subtitle} onChange={(e) => setSubtitle(e.target.value)}
           placeholder="제목을 설명하는 한 줄" maxLength={80} /></label>
+        <label>인용구 <span className="step-optional">선택 · 비워 두면 본문에서 자동으로 뽑아요</span>
+          <input value={quote} onChange={(e) => setQuote(e.target.value)}
+            placeholder="신문에 크게 실릴 한마디" maxLength={120} /></label>
         <div className="row wrap">
           <span className="hint">문장 시작 도우미:</span>
           {SENTENCE_STARTERS.map((s) => (
@@ -931,8 +956,8 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
         {photo && (
           <>
             <img className="photo-preview" src={photo} alt="기사 사진 미리보기" />
-            <label>사진 설명<input value={photoCaption} onChange={(e) => setPhotoCaption(e.target.value)}
-              placeholder="사진 속 장면을 한 줄로" maxLength={60} /></label>
+            <label>첨부 사진 설명<input value={photoCaption} onChange={(e) => setPhotoCaption(e.target.value)}
+              placeholder="사진 아래에 실릴 설명을 한 줄로" maxLength={60} /></label>
             <button onClick={() => { setPhoto(''); setPhotoCaption(''); }}>사진 빼기</button>
           </>
         )}
@@ -940,6 +965,32 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
           {room.acceptingArticles === false ? '기사 접수 마감' : '5단계 · 기사 제출하기'}
         </button>
       </section>
+      </div>
+      <aside className="write-preview" aria-label="기사 미리보기">
+        <details className="preview-details" open>
+          <summary>신문에 실릴 모습 미리보기</summary>
+          <div className={`sheet a4 style-${settingsOf(room).sheetStyle} ${settingsOf(room).colorMode} preview-sheet`}>
+            <article className="lead-article preview-article">
+              <span className="kicker">{type}</span>
+              <h2>{title.trim() || '표제를 쓰면 여기에 보여요'}</h2>
+              {subtitle.trim() && <p className="lead-subtitle">{subtitle}</p>}
+              <p className="byline">{studentName || '이름 없음'} 기자</p>
+              {photo && (
+                <figure>
+                  <img src={photo} alt={photoCaption || '기사 사진'} />
+                  {photoCaption.trim() && <figcaption>{photoCaption}</figcaption>}
+                </figure>
+              )}
+              {quoteOf({ quote, body }) && (
+                <blockquote className="pull-quote">{quoteOf({ quote, body })}</blockquote>
+              )}
+              {(body.trim() ? body.split(/\n+/) : ['본문을 쓰면 신문 기사 모양으로 여기에 나타나요.'])
+                .map((para, i) => <p key={i} className="body-text">{para}</p>)}
+            </article>
+          </div>
+        </details>
+      </aside>
+      </div>
     </main>
   );
 }
@@ -1269,6 +1320,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       await writeDoc(artRef(editing.id), {
         title: editing.title, subtitle: editing.subtitle, body: editing.body,
         photoCaption: editing.photoCaption || '',
+        quote: (editing.quote || '').trim().slice(0, 120),
       });
       setEditing(null);
       showToast('수정했어요.');
@@ -1395,14 +1447,17 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
 
   return (
     <>
-      <div className="teacher-tabs no-print">
-        <nav className="tab-bar" role="tablist" aria-label="편집실 메뉴">
-          <button type="button" role="tab" aria-selected={tab === 'articles'}
-            className={tab === 'articles' ? 'on' : ''} onClick={() => setTab('articles')}>기사</button>
-          <button type="button" role="tab" aria-selected={tab === 'settings'}
-            className={tab === 'settings' ? 'on' : ''} onClick={openSettings}>신문 설정</button>
-          <button type="button" role="tab" aria-selected={tab === 'invite'}
-            className={tab === 'invite' ? 'on' : ''} onClick={() => setTab('invite')}>참여 안내</button>
+      <div className="teacher-shell">
+      <aside className="teacher-menu no-print">
+        <nav className="side-menu" role="tablist" aria-label="편집실 메뉴">
+          {[['articles', '기사'], ['settings', '신문 설정'], ['invite', '참여 안내'],
+            ['archive', '지난 신문'], ['roster', '명단'], ['ai', 'AI 설정']].map(([key, label]) => (
+            <button key={key} type="button" role="tab" aria-selected={tab === key}
+              className={tab === key ? 'on' : ''}
+              onClick={() => (key === 'settings' ? openSettings() : setTab(key))}>
+              {label}
+            </button>
+          ))}
         </nav>
         <div className="accepting-toggle">
           <button type="button" role="switch" aria-checked={roomSettings.acceptingArticles}
@@ -1413,9 +1468,13 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           </button>
           <strong>{roomSettings.acceptingArticles ? '기사 받는 중' : '기사 접수 마감'}</strong>
         </div>
-      </div>
+        <p className="side-menu-room">
+          {room.name} 제{room.issue}호<br />참여 코드 <strong>{room.code}</strong>
+        </p>
+      </aside>
+      <div className="teacher-content">
       {tab === 'articles' && (
-    <main className="teacher-layout">
+    <main className="teacher-articles">
       <section className="card review-card">
         {isPastEdit && (
           <div className="past-edit-banner" role="status">
@@ -1460,6 +1519,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                 onClick={() => setEditing(editing?.id === a.id ? null : {
                   ...a, title: textOf(a.title), subtitle: textOf(a.subtitle),
                   body: textOf(a.body), photoCaption: textOf(a.photoCaption),
+                  quote: textOf(a.quote),
                 })}>
                 {editing?.id === a.id ? '편집 닫기' : '편집'}
               </button>
@@ -1486,6 +1546,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                   onChange={(e) => setEditing({ ...editing, title: e.target.value })} /></label>
                 <label>부제<input value={editing.subtitle || ''}
                   onChange={(e) => setEditing({ ...editing, subtitle: e.target.value })} /></label>
+                <label>인용구 (비워 두면 본문에서 자동 발췌)
+                  <input value={editing.quote || ''} maxLength={120}
+                    onChange={(e) => setEditing({ ...editing, quote: e.target.value })} /></label>
                 <label>본문<textarea rows={6} value={editing.body || ''}
                   onChange={(e) => setEditing({ ...editing, body: e.target.value })} /></label>
                 <div className="row">
@@ -1501,8 +1564,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           : <button className="primary big" onClick={goPreview}>지면 미리보기 · 인쇄</button>}
       </section>
 
-      <aside className="teacher-side">
-        <section className="card side-card">
+    </main>
+      )}
+      {tab === 'roster' && (
+        <main className="teacher-panel"><section className="card side-card">
           <h3>학생 명단 {studentsOf(room).length}명</h3>
           <div className="row roster-add">
             <input value={newStudent} placeholder="추가할 학생 이름"
@@ -1541,8 +1606,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               placeholder={'한 줄에 한 명씩\n김민준\n이서연\n박지호'} />
             <button className="primary" onClick={saveStudents}>붙여넣은 명단 저장</button>
           </details>
-        </section>
-        <section className="card side-card archive-card">
+        </section></main>
+      )}
+      {tab === 'archive' && (
+        <main className="teacher-panel"><section className="card side-card archive-card">
           <h3>발행과 지난 신문</h3>
           <p className="hint">지금은 제{currentIssue}호를 만드는 중이에요. 발행하면 참여 코드와 명단은 그대로 두고 다음 호가 시작돼요.</p>
           <button className="primary publish-btn" disabled={busy || isPastEdit} onClick={publishNext}>
@@ -1576,23 +1643,22 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             모든 신문 PDF로 보내기
           </button>
           <p className="hint">발행한 모든 호{includeCurrent ? '와 만드는 중인 호' : ''}를 순서대로 한 파일로 저장해요.</p>
-        </section>
-        <section className="card side-card">
+        </section></main>
+      )}
+      {tab === 'ai' && (
+        <main className="teacher-panel"><section className="card side-card">
           <h3>AI 다듬기 설정</h3>
           <label>Gemini API 키
             <input type="password" value={geminiKey} placeholder="AIza…"
               onChange={(e) => { setGeminiKeyState(e.target.value); setGeminiKey(e.target.value.trim()); }} />
           </label>
           <p className="hint">키는 이 브라우저에만 저장돼요. 코드나 서버에 올라가지 않아요.</p>
-        </section>
-        <section className="card side-card room-info">
+        </section><section className="card side-card room-info">
           <h3>방 정보</h3>
           <p>{room.name} 제{room.issue}호 · {room.date} · {sizeOf(room.size)}</p>
           <p>참여 코드 <strong className="big-code">{room.code}</strong></p>
           <button disabled={busy} onClick={googleLogout}>구글 계정 로그아웃</button>
-        </section>
-      </aside>
-    </main>
+        </section></main>
       )}
       {tab === 'settings' && settingsForm && (
         <main className="card settings-card">
@@ -1694,6 +1760,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           </p>
         </main>
       )}
+      </div>
+      </div>
     </>
   );
 }
@@ -1831,7 +1899,12 @@ function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false }
           {a.photoCaption && <figcaption>{a.photoCaption}</figcaption>}
         </figure>
       )}
-      {textOf(a.body).split(/\n+/).map((para, i) => <p key={i} className="body-text">{para}</p>)}
+      {textOf(a.body).split(/\n+/).map((para, i) => (
+        <React.Fragment key={i}>
+          <p className="body-text">{para}</p>
+          {i === 0 && quoteOf(a) && <blockquote className="pull-quote">{quoteOf(a)}</blockquote>}
+        </React.Fragment>
+      ))}
     </article>
   );
 
