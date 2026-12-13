@@ -9,7 +9,7 @@ import {
   getGeminiKey, setGeminiKey, polishWithGemini,
 } from './lib.js';
 
-const ARTICLE_TYPES = ['학급 소식', '인터뷰', '헤드라인 읽고 쓰기', '자유 기사'];
+const ARTICLE_TYPES = ['학급 소식', '인터뷰', '자유 기사'];
 const SENTENCE_STARTERS = [
   '오늘 우리 반에서는 ', '가장 기억에 남는 것은 ', '친구들은 ',
   '선생님께서는 ', '나는 이 일을 통해 ', '다음에는 ',
@@ -317,9 +317,6 @@ function WriteArticle({ room, studentName, showToast, onSubmitted }) {
             <button key={t} className={type === t ? 'chip on' : 'chip'} onClick={() => setType(t)}>{t}</button>
           ))}
         </div>
-        {type === '헤드라인 읽고 쓰기' && (
-          <p className="hint">어린이 헤드라인 뉴스에서 기사 하나를 골라 읽고, 세 줄 요약과 내 생각을 써 보세요.</p>
-        )}
         <h3><span className="step-num">2</span> 육하원칙 카드 채우기</h3>
         <div className="six-grid">
           {SIX_W.map(([key, label, ph]) => (
@@ -579,28 +576,11 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   );
 }
 
-// Firestore REST 응답의 타입 래퍼({stringValue: ...} 등)를 일반 값으로 푼다.
-function unwrapFirestoreValue(v) {
-  if (!v || typeof v !== 'object') return null;
-  if ('stringValue' in v) return v.stringValue;
-  if ('integerValue' in v) return Number(v.integerValue);
-  if ('doubleValue' in v) return v.doubleValue;
-  if ('booleanValue' in v) return v.booleanValue;
-  if ('nullValue' in v) return null;
-  if ('arrayValue' in v) return (v.arrayValue.values || []).map(unwrapFirestoreValue);
-  if ('mapValue' in v) {
-    const out = {};
-    for (const [k, val] of Object.entries(v.mapValue.fields || {})) out[k] = unwrapFirestoreValue(val);
-    return out;
-  }
-  return null;
-}
 
 /* ---------------- 지면 미리보기 · 인쇄 ---------------- */
 function Preview({ room }) {
   const [articles, setArticles] = useState([]);
   const [size, setSize] = useState(room.size || 'A3');
-  const [headline, setHeadline] = useState(null);
 
   useEffect(() => {
     const q = query(collection(db, 'rooms', room.code, 'articles'), orderBy('order'));
@@ -609,20 +589,6 @@ function Preview({ room }) {
         .filter((a) => a.status === 'approved')));
   }, [room.code]);
 
-  // 어린이 헤드라인 뉴스 오늘 문서에서 코너 기사 2건 (없으면 코너 숨김).
-  // 학급신문은 별도 Firebase 프로젝트라, 헤드라인 뉴스의 공개 문서를
-  // Firestore REST로 읽어 온다 (공개 읽기 규칙이라 키가 필요 없다).
-  useEffect(() => {
-    const url = 'https://firestore.googleapis.com/v1/projects/headline-news-d6a13'
-      + `/databases/headline-news-d6a13/documents/daily_briefings/${todaySeoul()}`;
-    fetch(url).then((r) => (r.ok ? r.json() : null)).then((data) => {
-      if (!data) return;
-      const all = unwrapFirestoreValue(data.fields?.articles) || [];
-      const picked = all.filter((a) => a.grade === '5-6').slice(0, 2);
-      const list = picked.length ? picked : all.slice(0, 2);
-      if (list.length) setHeadline(list);
-    }).catch(() => {});
-  }, []);
 
   const { lead, general, shorts } = useMemo(() => {
     const sorted = [...articles];
@@ -698,24 +664,6 @@ function Preview({ room }) {
             </article>
           ))}
 
-          {headline && (
-            <aside className="headline-corner">
-              <h3>오늘의 헤드라인</h3>
-              {headline.map((h, i) => (
-                <div key={i} className="headline-item">
-                  <strong>{h.title}</strong>
-                  {h.image?.url && (
-                    <figure>
-                      <img src={h.image.url} alt={h.title} referrerPolicy="no-referrer" />
-                      <figcaption>사진: {h.source?.name || '어린이 헤드라인 뉴스'}</figcaption>
-                    </figure>
-                  )}
-                  {h.lede && <p>{h.lede}</p>}
-                </div>
-              ))}
-              <p className="corner-source">어린이 헤드라인 뉴스에서 가져왔어요.</p>
-            </aside>
-          )}
         </div>
 
         {shorts.length > 0 && (
