@@ -115,7 +115,20 @@ function articleHeight(a, kind, spec) {
 // articles: 승인 기사 배열(순서 유지). 반환: 면 배열 [{lead, general[], shorts[]}]
 export function paginateArticles(articles, size) {
   const spec = PAGE_SPEC[size] || PAGE_SPEC.A3;
-  const sorted = [...articles];
+  // 본문·표제가 비어 있는 옛/깨진 기사 문서가 섞여도 지면이 통째로
+  // 죽지 않게 문자열로 정규화한다.
+  const sorted = (Array.isArray(articles) ? articles : [])
+    .filter((a) => a && typeof a === 'object')
+    .map((a) => ({
+      ...a,
+      title: String(a.title || '제목 없음'),
+      subtitle: String(a.subtitle || ''),
+      body: String(a.body || ''),
+      author: String(a.author || '이름 없음'),
+      type: String(a.type || '학급 소식'),
+      photo: typeof a.photo === 'string' ? a.photo : '',
+      photoCaption: String(a.photoCaption || ''),
+    }));
   const leadIdx = sorted.findIndex((a) => a.photo) >= 0
     ? sorted.findIndex((a) => a.photo)
     : sorted.reduce((best, a, i) => (a.body.length > (sorted[best]?.body.length || 0) ? i : best), 0);
