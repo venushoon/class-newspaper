@@ -31,6 +31,33 @@ const session = {
   set(k, v) { try { v ? sessionStorage.setItem(`cn-${k}`, v) : sessionStorage.removeItem(`cn-${k}`); } catch {} },
 };
 
+// 선생님 방 기억: 방 목록 조회가 규칙으로 막혀 있어, 코드 없이 입장하려면
+// 이 브라우저가 방 코드를 기억해야 한다. 방을 만들거나 선생님 로그인이
+// 성공하면 코드와 신문 이름을 localStorage에 최근 순으로 저장한다.
+const TEACHER_ROOMS_KEY = 'cn-teacher-rooms';
+function loadTeacherRooms() {
+  try {
+    const list = JSON.parse(localStorage.getItem(TEACHER_ROOMS_KEY) || '[]');
+    return Array.isArray(list)
+      ? list.filter((r) => r && /^\d{6}$/.test(r.code || '') && r.name)
+      : [];
+  } catch { return []; }
+}
+function rememberTeacherRoom(code, name) {
+  if (!code || !name) return;
+  try {
+    const rest = loadTeacherRooms().filter((r) => r.code !== code);
+    localStorage.setItem(TEACHER_ROOMS_KEY,
+      JSON.stringify([{ code, name, lastUsed: Date.now() }, ...rest].slice(0, 10)));
+  } catch {}
+}
+function forgetTeacherRoom(code) {
+  try {
+    localStorage.setItem(TEACHER_ROOMS_KEY,
+      JSON.stringify(loadTeacherRooms().filter((r) => r.code !== code)));
+  } catch {}
+}
+
 // 선생님 쓰기: 증명(비밀번호 해시)을 실어 보내 규칙 검증을 통과한 뒤,
 // 곧바로 증명 필드만 지운다. 증명이 문서에 오래 남아 있지 않게 하기 위해서다.
 async function teacherUpdate(ref, data, proof) {
@@ -96,7 +123,10 @@ export default function App() {
         <Home
           onRoomReady={(code, data, isTeacher, hash) => {
             enterRoom(code, data);
-            if (isTeacher) { setProof(hash); session.set('proof', hash); setView('teacher'); }
+            if (isTeacher) {
+              rememberTeacherRoom(code, data.name);
+              setProof(hash); session.set('proof', hash); setView('teacher');
+            }
           }}
           onStudentReady={(code, data, name) => {
             enterRoom(code, data);
@@ -114,6 +144,7 @@ export default function App() {
         <Teacher
           room={room} proof={proof}
           onLogin={(code, data, hash) => {
+            rememberTeacherRoom(code, data.name);
             enterRoom(code, data); setProof(hash); session.set('proof', hash);
           }}
           onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
@@ -371,6 +402,11 @@ function WriteArticle({ room, studentName, showToast, onSubmitted }) {
 /* ---------------- 선생님 편집 ---------------- */
 function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   const [code, setCode] = useState(room?.code || session.get('code'));
+  const [remembered, setRemembered] = useState(loadTeacherRooms);
+  const [selectedCode, setSelectedCode] = useState(
+    () => room?.code || loadTeacherRooms()[0]?.code || '');
+  const [manualEntry, setManualEntry] = useState(
+    () => !(room?.code || loadTeacherRooms().length));
   const [password, setPassword] = useState('');
   const [articles, setArticles] = useState([]);
   const [studentsText, setStudentsText] = useState('');
@@ -394,9 +430,27 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
       setArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() }))));
   }, [loggedIn, room?.code]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 기억한 방 목록. 지금 들어와 있는 방이 목록에 없으면 후보에 얹는다.
+  const candidates = room && !remembered.some((r) => r.code === room.code)
+    ? [{ code: room.code, name: room.name }, ...remembered]
+    : remembered;
+  const selectedRoom = candidates.find((r) => r.code === selectedCode) || candidates[0];
+  const forgetRoom = (codeToForget) => {
+    forgetTeacherRoom(codeToForget);
+    const rest = loadTeacherRooms();
+    setRemembered(rest);
+    const next = candidates.filter((r) => r.code !== codeToForget);
+    if (next.length) setSelectedCode(next[0].code);
+    else setManualEntry(true);
+    showToast('이 브라우저에서 방 기억을 지웠어요.');
+  };
+
   const login = async () => {
-    const c = code.trim();
-    if (c.length !== 6 || !password) { showToast('방 코드와 비밀번호를 입력해 주세요.'); return; }
+    const c = manualEntry ? code.trim() : (selectedRoom?.code || '');
+    if (c.length !== 6 || !password) {
+      showToast(manualEntry ? '방 코드와 비밀번호를 입력해 주세요.' : '비밀번호를 입력해 주세요.');
+      return;
+    }
     setBusy(true);
     try {
       const snap = await getDoc(doc(db, 'rooms', c));
@@ -411,16 +465,64 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   };
 
   if (!loggedIn) {
+    const passwordField = (label) => (
+      <label>{label}<input type="password" value={password} autoFocus
+        onChange={(e) => setPassword(e.target.value)}
+        onKeyDown={(e) => e.key === 'Enter' && login()} /></label>
+    );
     return (
       <main className="card narrow teacher-login">
         <p className="role-tag">선생님용</p>
         <h2>편집실 열기</h2>
-        <label>방 코드<input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-          inputMode="numeric" className="code-input" /></label>
-        <label>비밀번호<input type="password" value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && login()} /></label>
-        <button className="primary" disabled={busy} onClick={login}>편집 화면 열기</button>
+        {!manualEntry && selectedRoom ? (
+          <>
+            {candidates.length > 1 ? (
+              <ul className="remembered-rooms">
+                {candidates.map((r) => (
+                  <li key={r.code} className={r.code === selectedRoom.code ? 'on' : ''}>
+                    <button type="button" className="remembered-pick"
+                      onClick={() => setSelectedCode(r.code)}>
+                      <strong>{r.name}</strong>
+                      <span>방 코드 {r.code}</span>
+                    </button>
+                    {remembered.some((x) => x.code === r.code) && (
+                      <button type="button" className="remembered-forget"
+                        onClick={() => forgetRoom(r.code)}>기억 지우기</button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="remembered-single">
+                <strong>{selectedRoom.name}</strong>
+                <span>방 코드 {selectedRoom.code}</span>
+              </p>
+            )}
+            {passwordField(`${selectedRoom.name} 선생님 비밀번호`)}
+            <button className="primary" disabled={busy} onClick={login}>편집 화면 열기</button>
+            <p className="hint login-hint">이 브라우저에 방을 기억해 둬서, 코드 없이 비밀번호만으로 들어와요.</p>
+            <div className="login-alt">
+              <button type="button" onClick={() => setManualEntry(true)}>다른 방 코드로 입장</button>
+              {candidates.length === 1
+                && remembered.some((x) => x.code === selectedRoom.code) && (
+                <button type="button" onClick={() => forgetRoom(selectedRoom.code)}>기억 지우기</button>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <label>방 코드<input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              inputMode="numeric" className="code-input" /></label>
+            {passwordField('비밀번호')}
+            <button className="primary" disabled={busy} onClick={login}>편집 화면 열기</button>
+            <p className="hint login-hint">새 기기에서는 코드를 한 번 입력하면, 다음부터 이 브라우저가 방을 기억해요.</p>
+            {candidates.length > 0 && (
+              <div className="login-alt">
+                <button type="button" onClick={() => setManualEntry(false)}>기억한 방으로 돌아가기</button>
+              </div>
+            )}
+          </>
+        )}
       </main>
     );
   }
