@@ -1,12 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import { textOf, byOrder, roomLink, copyText } from './util.js';
 
 // 학부모용 발행신문 링크와 신문 목록(편집실 첫 메뉴) 화면.
-// App.jsx가 커져 푸시 크기 제한을 넘지 않게 목록 화면을 여기로 분리했다.
-const textOf = (v, fallback = '') => (v == null ? fallback : String(v));
-const byOrder = (a, b) => (Number(a?.order) || 0) - (Number(b?.order) || 0);
-const roomLink = (kind, code, issue) =>
-  `${window.location.origin}${window.location.pathname}?${kind}=${code}`
-  + (issue != null && issue !== '' ? `&issue=${issue}` : '');
+// App.jsx에서 목록 화면만 분리한 파일이다.
 
 // 학부모용 발행신문 링크(?view=코드&issue=호수): 발행한 호만 열린다.
 export const parentLink = (code, issue) => roomLink('view', code, issue);
@@ -19,14 +15,6 @@ export const parentNoticeText = (room, rec) => {
 };
 // 발행 직후 학부모 링크 복사 패널(발행한 화면에 그대로 띄운다).
 export function PublishedLinkBox({ room, record, showToast, onClose }) {
-  const copyText = async (text, label) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast(`${label}을(를) 복사했어요.`);
-    } catch {
-      showToast(`복사에 실패했어요. 직접 복사해 주세요: ${text}`);
-    }
-  };
   return (
     <div className="published-link-box no-print" role="status">
       <strong>제{record.issue}호 발행 완료</strong>
@@ -34,10 +22,10 @@ export function PublishedLinkBox({ room, record, showToast, onClose }) {
       <p className="link-box">{parentLink(room.code, record.issue)}</p>
       <div className="row wrap">
         <button className="primary"
-          onClick={() => copyText(parentLink(room.code, record.issue), `제${record.issue}호 학부모용 링크`)}>
+          onClick={() => copyText(parentLink(room.code, record.issue), `제${record.issue}호 학부모용 링크`, showToast)}>
           학부모용 링크 복사
         </button>
-        <button onClick={() => copyText(parentNoticeText(room, record), '가정통신문 안내 문구')}>
+        <button onClick={() => copyText(parentNoticeText(room, record), '가정통신문 안내 문구', showToast)}>
           가정통신문 문구 복사
         </button>
         <button onClick={onClose}>닫기</button>
@@ -83,7 +71,7 @@ export default function PaperList({
   room, roomSettings, currentIssue, publishedIssues, issueThumbs,
   currentCounts, approvedCountOf, isPastEdit, visibleIssue, busy,
   countsApproved, lastPublished, showToast, setLastPublished,
-  publishNext, openIssueEdit, goPreview, openSettings, copyText,
+  publishNext, openIssueEdit, goPreview, openSettings,
   deletePublishedIssue, setArchive, includeCurrent, setIncludeCurrent,
 }) {
   const [paperPrefs, setPaperPrefs] = useState(loadPaperListPrefs);
@@ -259,7 +247,7 @@ export default function PaperList({
                       </button>
                       <button onClick={() => copyText(
                         parentLink(room.code, card.issue),
-                        `제${card.issue}호 학부모용 링크`)}>
+                        `제${card.issue}호 학부모용 링크`, showToast)}>
                         링크 복사
                       </button>
                       <button onClick={() => setArchive(String(card.issue))}>지면 · PDF</button>
@@ -283,12 +271,16 @@ export default function PaperList({
           onChange={(e) => setIncludeCurrent(e.target.checked)} />
         만드는 중인 제{currentIssue}호도 포함
       </label>
-      <button className="big archive-all-btn" onClick={() => setArchive('all')}>
+      <button className="big archive-all-btn"
+        disabled={publishedIssues.length === 0 && !includeCurrent}
+        onClick={() => setArchive('all')}>
         모든 신문 PDF로 보내기
       </button>
       <p className="hint">
-        발행한 모든 호{includeCurrent ? '와 만드는 중인 호' : ''}를 순서대로,
-        호마다 새 쪽으로 한 파일에 저장해요.
+        {publishedIssues.length === 0 && !includeCurrent
+          ? '아직 발행한 호가 없어요. 만드는 중인 호 포함을 켜거나, 먼저 발행해 주세요.'
+          : `발행한 모든 호${includeCurrent ? '와 만드는 중인 호' : ''}를 순서대로, `
+            + '호마다 새 쪽으로 한 파일에 저장해요.'}
       </p>
     </div>
   </section>
