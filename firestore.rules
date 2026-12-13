@@ -5,8 +5,13 @@ rules_version = '2';
 // ⚠️ 적용 방법: Firebase 콘솔 → 학급신문 프로젝트 → Firestore Database
 //    → 규칙 탭에 이 내용을 붙여 넣고 게시한다.
 // ⚠️ 순서: 먼저 Authentication에서 익명 로그인과 Google 로그인을 활성화하고,
-//    승인된 도메인에 venushoon.github.io를 추가한 뒤, 그다음 이 규칙을 게시한다.
-//    익명 로그인이 꺼진 상태에서 이 규칙을 게시하면 학생 제출이 막힌다.
+//    승인된 도메인에 venushoon.github.io를 추가한다. 그다음 앱 코드 배포를
+//    확인하고, 마지막에 이 규칙을 게시한다.
+//    - 익명 로그인이 꺼진 상태에서 이 규칙을 게시하면 학생 제출이 막힌다.
+//    - 학생 제출 검증(허용 필드·호수 일치)이 강화됐으므로, 옛 앱 화면을
+//      열어 둔 학생은 새로고침해야 제출이 된다. 앱을 먼저 배포한 뒤
+//      규칙을 게시하면 제출이 막히는 구간이 없다(현재 앱 제출 필드가
+//      이 규칙의 허용 목록과 일치한다).
 //
 // 보안 방식 (선생님 Google 로그인 + 학생 익명 로그인 + ownerUid)
 // - 선생님은 Google 로그인, 학생은 익명 로그인으로 코드 입장한다.
@@ -16,16 +21,20 @@ rules_version = '2';
 //   증명이 전달되는 일이 없다. 어느 기기에서든 구글 로그인하면 내 방이 열린다.
 // - 방 목록(list)은 ownerUid가 내 uid인 방만 조회할 수 있다(내 방 목록용).
 //   방 정보 수정·방 삭제·기사 삭제는 주인만 가능하고, 방 삭제 때
-//   private 문서도 주인만 함께 지울 수 있다(읽기는 차단 유지).
-// - 옛 비밀번호 방식 방은 코드+비밀번호가 맞으면 ownerUid를 구글 uid로
-//   이전(claim)해 연결한다. 증명은 읽기 차단된 private/claim에만 쓴다.
-//   연결 후에는 비밀번호가 필요 없다.
+//   옛 private 문서도 주인만 함께 지울 수 있다(읽기·생성·수정은 차단).
+// - 옛 비밀번호 방식의 claim(비밀번호 해시로 주인 이전) 경로는 제거했다.
+//   ownerUid가 없는 옛 방은 학생 입장은 되지만 교사 관리는 할 수 없으니
+//   새 방을 만들어 쓰는 것을 권장한다.
 // - 미승인(검토 중·반려) 기사는 방 주인만 읽을 수 있다. 승인 기사만 공개다.
+// - 학생 제출은 허용 필드만, 길이 제한 안에서, 방의 현재 호수와 같은
+//   호수로만, 방이 열려 있을 때만 허용한다.
+// - 옛 문서에 남은 teacherProof 필드는 주인 쓰기에서 함께 지워야 한다
+//   (앱이 deleteField로 지운다). 필드가 남아 있는 쓰기는 거부되므로
+//   해시가 학생 화면에 다시 전달되는 일이 없다.
 // - 한계: 방 코드는 2~9 숫자 8자리(16,777,216가지)지만 방 문서 get이 열려 있어
 //   대입으로 찾을 수 있고, 코드를 알면 명단과 승인 기사를 읽을 수 있다.
-//   학생 이름만으로 본인 확인은 안 되고, 제출·claim 시도에 횟수 제한이
-//   없다(익명 계정은 얼마든지 만들 수 있다). 옛 방 연결 비밀번호 해시는
-//   SHA-256 한 번이라, 약한 옛 비밀번호는 온라인 대입에 취약하다.
+//   학생 이름만으로 본인 확인은 안 되고, 제출 시도에 횟수 제한이
+//   없다(익명 계정은 얼마든지 만들 수 있다).
 //   우리 학급 전용이라는 전제의 설계다.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -43,91 +52,122 @@ service cloud.firestore {
     function isOwner(code) {
       return signedIn() && roomData(code).get('ownerUid', '') == request.auth.uid;
     }
-    function teacherHashOf(code) {
-      return get(/databases/$(database)/documents/rooms/$(code)/private/teacher).data.hash;
-    }
     function photoOk(d) {
       return d.get('photo', '') is string
+        && d.get('photo', '').size() <= 750000
         && (d.get('photo', '') == '' || d.get('photo', '').matches('data:image/.*'));
     }
-    function validArticle(d) {
-      return d.title is string && d.title.size() > 0 && d.title.size() <= 60
+    // 호수는 1~999 숫자 문자열(옛 방의 숫자형 호수도 주인 쓰기에서는 허용).
+    function issueOk(v) {
+      return (v is string && v.matches('^[1-9][0-9]{0,2}$'))
+        || (v is int && v >= 1 && v <= 999);
+    }
+    // 학생 제출 검증: 허용 필드만, 길이 제한, 현재 호수와 일치.
+    // 앱 제출 필드(type/title/subtitle/body/photo/photoCaption/author/
+    // status/issue/order/createdAt)와 정확히 맞춘 목록이다.
+    function validSubmission(code, d) {
+      return d.keys().hasOnly(['type', 'title', 'subtitle', 'body', 'photo',
+          'photoCaption', 'author', 'status', 'issue', 'order', 'createdAt'])
+        && d.keys().hasAll(['type', 'title', 'body', 'author', 'status',
+          'issue', 'order', 'createdAt'])
+        && d.type in ['학급 소식', '인터뷰', '자유 기사']
+        && d.title is string && d.title.size() > 0 && d.title.size() <= 60
+        && d.get('subtitle', '') is string && d.get('subtitle', '').size() <= 80
         && d.body is string && d.body.size() >= 10 && d.body.size() <= 5000
-        && d.author is string && d.author.size() <= 20
-        && d.get('photo', '').size() <= 750000
+        && d.get('photoCaption', '') is string
+        && d.get('photoCaption', '').size() <= 60
+        && d.author is string && d.author.size() > 0 && d.author.size() <= 20
         && photoOk(d)
-        && !('teacherProof' in d);
+        && d.issue is string
+        && d.issue == string(roomData(code).get('issue', '1'))
+        && d.order is number
+        && d.createdAt is timestamp;
+    }
+    // 주인 기사 수정 검증: 옛 기사에 없는 필드는 건드리지 않고,
+    // 있는 필드만 형태·길이를 본다. teacherProof가 남아 있으면 거부한다.
+    function validArticleUpdate(d) {
+      return photoOk(d)
+        && !('teacherProof' in d)
+        && d.get('status', 'pending') in ['pending', 'approved', 'rejected']
+        && (!('title' in d) || (d.title is string && d.title.size() <= 200))
+        && (!('subtitle' in d) || (d.subtitle is string && d.subtitle.size() <= 200))
+        && (!('body' in d) || (d.body is string && d.body.size() <= 10000))
+        && (!('photoCaption' in d)
+          || (d.photoCaption is string && d.photoCaption.size() <= 200))
+        && (!('type' in d) || (d.type is string && d.type.size() <= 20))
+        && (!('author' in d) || (d.author is string && d.author.size() <= 50));
+    }
+    // 주인 방 정보 수정 검증. 옛 방에 없는 필드는 기본값으로 통과시키고,
+    // 호수·이름·크기·명단 형태만 본다.
+    function validRoomUpdate(d) {
+      return !('teacherProof' in d)
+        && d.get('name', '신문') is string
+        && d.get('name', '신문').size() > 0
+        && d.get('name', '신문').size() <= 40
+        && issueOk(d.get('issue', '1'))
+        && d.get('size', 'A3') in ['A3', 'A4']
+        && d.get('students', []) is list
+        && d.get('students', []).size() <= 200
+        && d.get('publishedIssues', []) is list
+        && d.get('publishedIssues', []).size() <= 200
+        && d.get('status', 'open') in ['open', 'closed'];
     }
 
-    // 학급신문 방. 문서 ID가 곧 참여 코드다(새 방 8자리, 옛 방 6자리 유지).
+    // 학급신문 방. 문서 ID가 곧 참여 코드다(새 방 8자리, 옛 6자리 방은
+    // 학생 입장만 가능하고 ownerUid가 없으면 교사 관리는 할 수 없다).
     match /rooms/{code} {
       // 코드로 방을 찾는 용도. 명단도 함께 읽힌다(위 한계 참고).
       allow get: if true;
       // 내 방 목록: ownerUid가 내 uid인 방만 목록으로 조회할 수 있다.
       // 앱 쿼리는 where('ownerUid','==',내 uid)여야 한다.
-      allow list: if signedIn() && resource.data.ownerUid == request.auth.uid;
+      allow list: if signedIn() && resource.data.get('ownerUid', '') == request.auth.uid;
       allow create: if code.matches('^[2-9]{8}$')
         && googleSignedIn()
+        && request.resource.data.keys().hasOnly(['name', 'issue', 'date',
+            'size', 'students', 'status', 'createdAt', 'ownerUid'])
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 40
+        && request.resource.data.issue is string
+        && request.resource.data.issue.matches('^[1-9][0-9]{0,2}$')
+        && request.resource.data.date is string
+        && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && request.resource.data.size in ['A3', 'A4']
         && request.resource.data.students is list
         && request.resource.data.students.size() == 0
-        && request.resource.data.status == 'open'
-        && !('teacherProof' in request.resource.data);
-      allow update: if
-        // 주인 쓰기: ownerUid는 바꾸지 못하고 증명 필드도 실을 수 없다.
-        (isOwner(code)
-          && request.resource.data.get('ownerUid', '') == resource.data.get('ownerUid', '')
-          && !('teacherProof' in request.resource.data))
-        // 기존 방 연결(claim): 옛 방 비밀번호가 맞으면 ownerUid만 구글 uid로
-        // 이전한다. 증명은 같은 배치의 private/claim(읽기 차단)에 실린 값을 대조한다.
-        || (googleSignedIn()
-          && request.resource.data.ownerUid == request.auth.uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerUid'])
-          && getAfter(/databases/$(database)/documents/rooms/$(code)/private/claim).data.uid == request.auth.uid
-          && getAfter(/databases/$(database)/documents/rooms/$(code)/private/claim).data.proof == teacherHashOf(code));
+        && request.resource.data.status == 'open';
+      // 주인 쓰기만 허용한다. ownerUid는 바꿀 수 없고, 옛 teacherProof
+      // 필드가 남아 있는 쓰기는 거부한다(앱이 deleteField로 함께 지운다).
+      allow update: if isOwner(code)
+        && request.resource.data.get('ownerUid', '') == resource.data.get('ownerUid', '')
+        && validRoomUpdate(request.resource.data);
       allow delete: if isOwner(code);
 
-      // 옛 선생님 비밀번호 해시. 아무도 읽을 수 없다. 새 방은 비밀번호를 쓰지
-      // 않으므로 이 문서는 옛 방에만 남아 있고, 기존 방 연결 대조에만 쓰인다.
-      match /private/teacher {
-        allow create: if googleSignedIn()
-          && existsAfter(/databases/$(database)/documents/rooms/$(code))
-          && getAfter(/databases/$(database)/documents/rooms/$(code)).data.ownerUid == request.auth.uid
-          && request.resource.data.hash is string
-          && request.resource.data.hash.size() == 64;
-        allow read, update: if false;
-        // 방 삭제 때 주인만 함께 지울 수 있다(읽기는 여전히 차단).
-        allow delete: if isOwner(code);
-      }
-
-      // 기존 방 연결 증명. 비밀번호 해시가 맞는 쓰기만 허용하고 아무도 읽을 수 없다.
-      match /private/claim {
-        allow create, update: if googleSignedIn()
-          && request.resource.data.uid == request.auth.uid
-          && request.resource.data.proof == teacherHashOf(code);
-        allow read: if false;
+      // 옛 방식 잔재 문서(private/teacher, private/claim 등).
+      // 새로 만들거나 읽거나 고칠 수는 없고, 방 삭제 때 주인만 지울 수 있다.
+      match /private/{docId} {
+        allow read, create, update: if false;
         allow delete: if isOwner(code);
       }
 
       match /articles/{articleId} {
         // 승인 기사만 공개. 검토 중·반려는 방 주인만 읽는다.
-        allow get, list: if resource.data.status == 'approved' || isOwner(code);
-        // 학생 제출: 익명 로그인 후, 검토 중 상태로만, 명단에 있는 이름으로만
-        // (명단이 비어 있으면 이름 직접 입력 허용)
+        allow get, list: if resource.data.get('status', '') == 'approved' || isOwner(code);
+        // 학생 제출: 익명 로그인 후, 방이 열려 있을 때, 검토 중 상태로만,
+        // 현재 호수로만, 명단에 있는 이름으로만
+        // (명단이 비어 있거나 형태가 깨졌으면 이름 직접 입력 허용)
         allow create: if signedIn()
+          && roomData(code).get('status', 'open') == 'open'
           && request.resource.data.status == 'pending'
-          && validArticle(request.resource.data)
+          && validSubmission(code, request.resource.data)
           && (
-            roomData(code).students.size() == 0
-            || request.resource.data.author in roomData(code).students
+            !(roomData(code).get('students', []) is list)
+            || roomData(code).get('students', []).size() == 0
+            || request.resource.data.author in roomData(code).get('students', [])
           );
         allow update: if isOwner(code)
-          && photoOk(request.resource.data)
-          && !('teacherProof' in request.resource.data);
+          && validArticleUpdate(request.resource.data);
         allow delete: if isOwner(code);
       }
     }
