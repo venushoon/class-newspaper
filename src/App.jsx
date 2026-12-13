@@ -7,6 +7,7 @@ import {
 import {
   db, initError, ensureAnonymousAuth, watchAuth, signInWithGoogle, signOutTeacher,
 } from './firebase.js';
+import QRCode from 'qrcode';
 import {
   makeRoomCode, todaySeoul, compressPhoto,
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
@@ -46,6 +47,34 @@ const publishedOf = (room) => asArray(room?.publishedIssues)
   .map((r) => ({ issue: String(r.issue), date: String(r.date || '') }))
   .sort((x, y) => Number(x.issue) - Number(y.issue));
 const textOf = (v, fallback = '') => (v == null ? fallback : String(v));
+
+// 신문 설정(지면 스타일·컬러·언어·발행 정보·기사 접수). 옛 방에는 필드가
+// 없으므로 기본값으로 정규화한다. 기사 마감은 삭제 때 쓰는 status:'closed'와
+// 섞이지 않게 acceptingArticles 필드로 따로 둔다.
+const SHEET_STYLES = [
+  ['classic', '클래식', '명조 제목'],
+  ['modern', '모던', '고딕 제목'],
+  ['times', 'Times', '블랙레터 제호'],
+];
+const sizeOf = (v) => (['A2', 'A3', 'A4'].includes(v) ? v : 'A3');
+const settingsOf = (room) => ({
+  sheetStyle: ['classic', 'modern', 'times'].includes(room?.sheetStyle)
+    ? room.sheetStyle : 'classic',
+  colorMode: room?.colorMode === 'mono' ? 'mono' : 'color',
+  language: room?.language === 'en' ? 'en' : 'ko',
+  publisher: textOf(room?.publisher).slice(0, 60),
+  editorName: textOf(room?.editorName).slice(0, 40),
+  editorNote: textOf(room?.editorNote).slice(0, 1000),
+  acceptingArticles: room?.acceptingArticles !== false,
+});
+// 참여/보기 링크(?code=, ?view=)에서 코드를 읽는다.
+const paramCode = (v) => (/^(\d{6}|\d{8})$/.test(v || '') ? v : '');
+function urlParam(name) {
+  try { return new URLSearchParams(window.location.search).get(name) || ''; }
+  catch { return ''; }
+}
+const roomLink = (kind, code) =>
+  `${window.location.origin}${window.location.pathname}?${kind}=${code}`;
 // 호수 입력 검증: 1~999 숫자만 허용한다(NaN호 방지).
 const validIssueInput = (v) => /^[1-9]\d{0,2}$/.test(String(v ?? '').trim());
 // 학생 화면 오류는 원시 메시지 대신 조치 문구로 보여 준다.
@@ -366,6 +395,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
                   <label>지면 크기
                     <select value={editForm.size}
                       onChange={(e) => setEditForm({ ...editForm, size: e.target.value })}>
+                      <option value="A2">A2 대판</option>
                       <option value="A3">A3 벽신문</option>
                       <option value="A4">A4</option>
                     </select>
@@ -424,7 +454,10 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
 }
 
 export default function App() {
-  const [view, setView] = useState('home');
+  // 학생용 신문 보기 링크(?view=코드)로 열면 승인 기사 지면만 보여 준다.
+  const publicCode = paramCode(urlParam('view'));
+  const joinParamCode = paramCode(urlParam('code'));
+  const [view, setView] = useState(publicCode ? 'public' : 'home');
   const [room, setRoom] = useState(null); // {code, name, issue, date, size, students, status}
   const [studentName, setStudentName] = useState(session.get('student'));
   const [authUser, setAuthUser] = useState(null);
@@ -511,9 +544,11 @@ export default function App() {
       </header>
 
       <ErrorBoundary key={`${view}-${room?.code || 'noroom'}`}>
+      {view === 'public' && publicCode && <PublicView code={publicCode} />}
       {view === 'home' && (
         <Home
           authUser={authUser}
+          initialCode={joinParamCode}
           onRoomReady={(code, data, intent) => {
             enterRoom(code, data, intent);
             rememberTeacherRoom(code, data.name);
@@ -558,13 +593,14 @@ export default function App() {
 }
 
 /* ---------------- 시작 화면 ---------------- */
-function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted }) {
+function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, onRoomDeleted }) {
   const [form, setForm] = useState({
     name: '우리반 신문', issue: '1', date: todaySeoul(), size: 'A3',
   });
-  // 참여 코드는 항상 빈칸으로 시작한다. 세션 복원(새로고침 시 방 재입장)은
+  // 참여 코드는 항상 빈칸으로 시작한다. 단, 참여 링크(?code=)로 열었을 때만
+  // 그 코드를 채우고 바로 방을 찾는다. 세션 복원(새로고침 시 방 재입장)은
   // App 쪽에서 session 코드를 직접 읽으므로 이 입력칸 초기값과 무관하다.
-  const [joinCode, setJoinCode] = useState('');
+  const [joinCode, setJoinCode] = useState(initialCode || '');
   const [joinRoom, setJoinRoom] = useState(null);
   const [joinName, setJoinName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -623,13 +659,13 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
       showToast('방 코드 생성에 실패했어요. 다시 시도해 주세요.');
     } catch (e) {
       showToast(e?.code === 'permission-denied'
-        ? '방 만들기가 거부됐어요. 구글 로그인 상태와 보안 규칙 게시를 확인해 주세요.'
+        ? '방 만들기가 거부됐어요. 구글 로그인 상태와 보안 규칙 게시를 확인해 주세요. (A2 크기는 새 규칙 재게시 후 만들 수 있어요.)'
         : `방 만들기 실패: ${e.message}`);
     } finally { setBusy(false); }
   };
 
-  const lookupRoom = async () => {
-    const code = joinCode.trim();
+  const lookupRoom = async (codeArg) => {
+    const code = String(codeArg ?? joinCode).trim();
     if (![6, 8].includes(code.length)) { showToast('참여 코드를 입력해 주세요. (새 방 8자리, 옛 방 6자리)'); return; }
     setBusy(true);
     try {
@@ -644,6 +680,15 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
     } catch (e) { showToast(studentError(e, '방 찾기')); }
     finally { setBusy(false); }
   };
+
+  // 참여 링크(?code=)로 열면 코드 입력 없이 바로 방을 찾는다.
+  const autoLookupRef = useRef(false);
+  useEffect(() => {
+    if (initialCode && !autoLookupRef.current) {
+      autoLookupRef.current = true;
+      lookupRoom(initialCode);
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <>
@@ -675,7 +720,8 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
               <label>날짜<input type="date" value={form.date} onChange={set('date')} /></label>
               <label>지면 크기
                 <select value={form.size} onChange={set('size')}>
-                  <option value="A3">A3 벽신문</option>
+                  <option value="A2">A2 대판</option>
+                      <option value="A3">A3 벽신문</option>
                   <option value="A4">A4</option>
                 </select>
               </label>
@@ -693,7 +739,7 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
           <div className="row">
             <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
               placeholder="참여 코드 숫자" inputMode="numeric" autoComplete="off" className="code-input" />
-            <button disabled={busy} onClick={lookupRoom}>방 찾기</button>
+            <button disabled={busy} onClick={() => lookupRoom()}>방 찾기</button>
           </div>
         </label>
         {joinRoom && (
@@ -701,6 +747,9 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
             <p className="hint"><strong>{joinRoom.name} 제{joinRoom.issue}호</strong> 방을 찾았어요. 내 이름을 골라 주세요.</p>
             {!joinRoom.ownerUid && (
               <p className="hint">옛 방식 방이에요. 기사는 낼 수 있지만 선생님 승인이 안 될 수 있으니 선생님께 알려 주세요.</p>
+            )}
+            {joinRoom.acceptingArticles === false && (
+              <p className="hint"><strong>지금은 기사 접수가 마감됐어요.</strong> 선생님이 다시 열어 주실 때까지 기다려 주세요.</p>
             )}
             {studentsOf(joinRoom).length > 0 ? (
               <div className="name-grid">
@@ -791,6 +840,10 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
       if (fresh.status === 'closed') {
         throw new Error('이 방은 닫혔어요. 선생님께 새 참여 코드를 받아 주세요.');
       }
+      if (fresh.acceptingArticles === false) {
+        onRoomChange?.(fresh);
+        throw new Error('지금은 기사 접수가 마감됐어요. 선생님이 다시 열어 주실 때까지 기다려 주세요.');
+      }
       const freshIssue = String(fresh.issue ?? room.issue);
       if (!validIssueInput(freshIssue)) {
         throw new Error('방 호수가 올바르지 않아요. 선생님께 알려 주세요.');
@@ -819,6 +872,12 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
     <main className="write-layout">
       <div className="write-head">
         <h2>{studentName} 기자의 기사 쓰기</h2>
+        {room.acceptingArticles === false && (
+          <p className="closed-notice" role="status">
+            <strong>지금은 기사 접수가 마감됐어요.</strong>
+            선생님이 다시 열어 주시면 제출할 수 있어요. 쓴 글은 지워지지 않으니 화면을 닫지 마세요.
+          </p>
+        )}
         {issueNotice && <p className="hint"><strong>{issueNotice}</strong></p>}
         <ol className="steps">
           <li>종류 고르기</li>
@@ -877,7 +936,9 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
             <button onClick={() => { setPhoto(''); setPhotoCaption(''); }}>사진 빼기</button>
           </>
         )}
-        <button className="primary big submit-btn" disabled={busy} onClick={submit}>5단계 · 기사 제출하기</button>
+        <button className="primary big submit-btn" disabled={busy || room.acceptingArticles === false} onClick={submit}>
+          {room.acceptingArticles === false ? '기사 접수 마감' : '5단계 · 기사 제출하기'}
+        </button>
       </section>
     </main>
   );
@@ -902,6 +963,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [archiveCounts, setArchiveCounts] = useState({}); // 호수 -> 승인 기사 수
   const [codeEntry, setCodeEntry] = useState('');
   const [statusFilter, setStatusFilter] = useState('all'); // all|pending|approved|rejected
+  const [tab, setTab] = useState('articles'); // articles|settings|invite
+  const [settingsForm, setSettingsForm] = useState(null);
+  const [qrUrl, setQrUrl] = useState('');
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
   // 구글 계정이 이 방의 주인일 때만 편집 화면을 연다.
   const loggedIn = Boolean(room && isTeacherAccount && room.ownerUid === authUser.uid);
@@ -1211,6 +1275,79 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     } catch (e) { showToast(`수정 실패: ${e.message}`); }
   };
 
+  // ---- 신문 설정 · 참여 안내 ----
+  const roomSettings = settingsOf(room);
+  const openSettings = () => {
+    setSettingsForm({
+      date: room.date || todaySeoul(), issue: currentIssue, size: sizeOf(room.size),
+      ...roomSettings,
+    });
+    setTab('settings');
+  };
+  const saveSettings = async () => {
+    const f = settingsForm;
+    if (!f) return;
+    if (!validIssueInput(f.issue)) { showToast('호수는 1~999 숫자로 입력해 주세요.'); return; }
+    if (!f.date) { showToast('발행일을 골라 주세요.'); return; }
+    if (f.issue !== currentIssue
+      && publishedIssues.some((r) => r.issue === f.issue)) {
+      showToast(`제${f.issue}호는 이미 발행한 호예요. 발행한 호수와 겹치지 않게 해 주세요.`);
+      return;
+    }
+    if (f.issue !== currentIssue && currentArticles.length > 0
+      && !confirm(`제${currentIssue}호 기사 ${currentArticles.length}건은 제${currentIssue}호에 그대로 남아, `
+        + `호수를 제${f.issue}호로 바꾸면 검토 목록에서 보이지 않아요. `
+        + '발행으로 호수를 올리는 게 안전해요. 그래도 바꿀까요?')) return;
+    const data = {
+      date: f.date, issue: f.issue, size: f.size,
+      sheetStyle: f.sheetStyle, colorMode: f.colorMode, language: f.language,
+      publisher: f.publisher.trim().slice(0, 60),
+      editorName: f.editorName.trim().slice(0, 40),
+      editorNote: f.editorNote.trim().slice(0, 1000),
+      acceptingArticles: f.acceptingArticles,
+    };
+    setBusy(true);
+    try {
+      await writeDoc(roomRef, data);
+      onRoomChange(data);
+      showToast('신문 설정을 저장했어요.');
+    } catch (e) {
+      showToast(e?.code === 'permission-denied'
+        ? '설정 저장이 거부됐어요. A2 크기 같은 새 설정은 보안 규칙 재게시 후 저장돼요. 규칙을 게시한 뒤 다시 저장해 주세요.'
+        : `설정 저장 실패: ${e.message}`);
+    } finally { setBusy(false); }
+  };
+  // 기사 받는 중 토글: 끄면 학생 제출이 막힌다(삭제용 closed와 별개 필드).
+  const toggleAccepting = async () => {
+    const next = !roomSettings.acceptingArticles;
+    setBusy(true);
+    try {
+      await writeDoc(roomRef, { acceptingArticles: next });
+      onRoomChange({ acceptingArticles: next });
+      setSettingsForm((f) => (f ? { ...f, acceptingArticles: next } : f));
+      showToast(next ? '기사 접수를 다시 열었어요.' : '기사 접수를 마감했어요. 학생 제출이 막혀요.');
+    } catch (e) { showToast(`접수 상태 변경 실패: ${e.message}`); }
+    finally { setBusy(false); }
+  };
+  const copyLink = async (kind, label) => {
+    const link = roomLink(kind, room.code);
+    try {
+      await navigator.clipboard.writeText(link);
+      showToast(`${label} 링크를 복사했어요.`);
+    } catch {
+      showToast(`링크 복사에 실패했어요. 직접 복사해 주세요: ${link}`);
+    }
+  };
+  // 참여 안내 QR은 학생 참여 링크(?code=)로 클라이언트에서 만든다.
+  useEffect(() => {
+    if (!loggedIn || tab !== 'invite') return;
+    let alive = true;
+    QRCode.toDataURL(roomLink('code', room.code), { width: 480, margin: 2 })
+      .then((url) => { if (alive) setQrUrl(url); })
+      .catch(() => { if (alive) setQrUrl(''); });
+    return () => { alive = false; };
+  }, [loggedIn, tab, room?.code]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // 지난 신문 보기 (선생님 로그인 후에만)
   if (archive) {
     const size = archiveSize || room.size || 'A3';
@@ -1230,7 +1367,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           )}
           <label>지면 크기
             <select value={size} onChange={(e) => setArchiveSize(e.target.value)}>
-              <option value="A3">A3 벽신문</option>
+              <option value="A2">A2 대판</option>
+                      <option value="A3">A3 벽신문</option>
               <option value="A4">A4</option>
             </select>
           </label>
@@ -1256,6 +1394,27 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   }
 
   return (
+    <>
+      <div className="teacher-tabs no-print">
+        <nav className="tab-bar" role="tablist" aria-label="편집실 메뉴">
+          <button type="button" role="tab" aria-selected={tab === 'articles'}
+            className={tab === 'articles' ? 'on' : ''} onClick={() => setTab('articles')}>기사</button>
+          <button type="button" role="tab" aria-selected={tab === 'settings'}
+            className={tab === 'settings' ? 'on' : ''} onClick={openSettings}>신문 설정</button>
+          <button type="button" role="tab" aria-selected={tab === 'invite'}
+            className={tab === 'invite' ? 'on' : ''} onClick={() => setTab('invite')}>참여 안내</button>
+        </nav>
+        <div className="accepting-toggle">
+          <button type="button" role="switch" aria-checked={roomSettings.acceptingArticles}
+            className={`switch${roomSettings.acceptingArticles ? ' on' : ''}`}
+            disabled={busy} onClick={toggleAccepting}
+            aria-label="기사 받는 중 켜기 끄기">
+            <span className="switch-knob" />
+          </button>
+          <strong>{roomSettings.acceptingArticles ? '기사 받는 중' : '기사 접수 마감'}</strong>
+        </div>
+      </div>
+      {tab === 'articles' && (
     <main className="teacher-layout">
       <section className="card review-card">
         {isPastEdit && (
@@ -1428,12 +1587,114 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         </section>
         <section className="card side-card room-info">
           <h3>방 정보</h3>
-          <p>{room.name} 제{room.issue}호 · {room.date} · {room.size}</p>
+          <p>{room.name} 제{room.issue}호 · {room.date} · {sizeOf(room.size)}</p>
           <p>참여 코드 <strong className="big-code">{room.code}</strong></p>
           <button disabled={busy} onClick={googleLogout}>구글 계정 로그아웃</button>
         </section>
       </aside>
     </main>
+      )}
+      {tab === 'settings' && settingsForm && (
+        <main className="card settings-card">
+          <h2>신문 설정</h2>
+          <div className="settings-grid">
+            <label>발행일
+              <input type="date" value={settingsForm.date}
+                onChange={(e) => setSettingsForm({ ...settingsForm, date: e.target.value })} />
+            </label>
+            <label>호수
+              <input value={settingsForm.issue} inputMode="numeric"
+                onChange={(e) => setSettingsForm({
+                  ...settingsForm, issue: e.target.value.replace(/\D/g, '').slice(0, 3),
+                })} />
+            </label>
+            <label>발행처 <span className="label-note">학교·학급</span>
+              <input value={settingsForm.publisher} maxLength={60}
+                placeholder="예: 햇살초등학교 5학년 2반"
+                onChange={(e) => setSettingsForm({ ...settingsForm, publisher: e.target.value })} />
+            </label>
+            <label>발행인 <span className="label-note">담임 선생님</span>
+              <input value={settingsForm.editorName} maxLength={40}
+                placeholder="예: 김선생"
+                onChange={(e) => setSettingsForm({ ...settingsForm, editorName: e.target.value })} />
+            </label>
+          </div>
+          <label>편집장의 말 <span className="label-note">선택 · 마지막 면에 실려요</span>
+            <textarea rows={4} value={settingsForm.editorNote} maxLength={1000}
+              placeholder="이번 호를 내며 학생들에게 전할 말을 적어 주세요."
+              onChange={(e) => setSettingsForm({ ...settingsForm, editorNote: e.target.value })} />
+          </label>
+
+          <h3>지면 스타일</h3>
+          <div className="style-cards" role="group" aria-label="지면 스타일">
+            {SHEET_STYLES.map(([key, label, desc]) => (
+              <button key={key} type="button"
+                className={`style-card style-${key}${settingsForm.sheetStyle === key ? ' on' : ''}`}
+                aria-pressed={settingsForm.sheetStyle === key}
+                onClick={() => setSettingsForm({ ...settingsForm, sheetStyle: key })}>
+                <strong>{label}</strong>
+                <span>{desc}</span>
+              </button>
+            ))}
+          </div>
+
+          <h3>컬러 · 흑백</h3>
+          <div className="segmented" role="group" aria-label="컬러 흑백">
+            {[['color', '컬러'], ['mono', '흑백']].map(([key, label]) => (
+              <button key={key} type="button"
+                className={settingsForm.colorMode === key ? 'on' : ''}
+                aria-pressed={settingsForm.colorMode === key}
+                onClick={() => setSettingsForm({ ...settingsForm, colorMode: key })}>{label}</button>
+            ))}
+          </div>
+
+          <h3>신문 언어</h3>
+          <div className="segmented" role="group" aria-label="신문 언어">
+            {[['ko', '한국어'], ['en', 'English']].map(([key, label]) => (
+              <button key={key} type="button"
+                className={settingsForm.language === key ? 'on' : ''}
+                aria-pressed={settingsForm.language === key}
+                onClick={() => setSettingsForm({ ...settingsForm, language: key })}>{label}</button>
+            ))}
+          </div>
+          <p className="hint">제호·날짜·호수 같은 지면 고정 문구만 바뀌어요. 기사 내용은 그대로예요.</p>
+
+          <h3>인쇄 크기</h3>
+          <div className="segmented" role="group" aria-label="인쇄 크기">
+            {['A2', 'A3', 'A4'].map((s) => (
+              <button key={s} type="button"
+                className={settingsForm.size === s ? 'on' : ''}
+                aria-pressed={settingsForm.size === s}
+                onClick={() => setSettingsForm({ ...settingsForm, size: s })}>{s}</button>
+            ))}
+          </div>
+          <p className="hint">지면은 고른 크기의 비율로 짜이고, 인쇄 창에서 그 크기로 맞춰 인쇄해요. A2는 대판이라 한 면에 기사가 더 많이 들어가요.</p>
+
+          <button className="primary big" disabled={busy} onClick={saveSettings}>설정 저장</button>
+        </main>
+      )}
+      {tab === 'invite' && (
+        <main className="card invite-card">
+          <h2>참여 안내</h2>
+          {qrUrl
+            ? <img className="invite-qr" src={qrUrl} alt="학생 참여 QR 코드" />
+            : <p className="hint">QR 코드를 만드는 중이에요…</p>}
+          <p className="invite-code-line">
+            QR을 찍거나 참여 코드 <strong className="big-code">{room.code}</strong>를 넣으면 돼요.
+          </p>
+          <h3>학생 참여 링크</h3>
+          <p className="link-box">{roomLink('code', room.code)}</p>
+          <button className="primary" onClick={() => copyLink('code', '학생 참여')}>참여 링크 복사</button>
+          <h3>학생에게 보여 줄 신문 보기 링크</h3>
+          <p className="link-box">{roomLink('view', room.code)}</p>
+          <button className="primary" onClick={() => copyLink('view', '신문 보기')}>신문 보기 링크 복사</button>
+          <p className="hint">
+            신문 보기 링크는 승인된 기사 지면만 보여 줘요. 학생이 코드 입력 없이 볼 수 있어요.
+            선생님 편집실은 구글 로그인으로만 열리니, 따로 교사용 링크는 없어요.
+          </p>
+        </main>
+      )}
+    </>
   );
 }
 
@@ -1441,7 +1702,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
 /* ---------------- 지면 미리보기 · 인쇄 ---------------- */
 function Preview({ room }) {
   const [articles, setArticles] = useState([]);
-  const [size, setSize] = useState(room.size || 'A3');
+  const [size, setSize] = useState(sizeOf(room.size));
+  useEffect(() => { setSize(sizeOf(room.size)); }, [room.size]);
 
   useEffect(() => {
     // 현재 호의 승인 기사만 읽는다. 발행 기록이 아직 없으면 issue 없는 옛 기사도
@@ -1460,6 +1722,7 @@ function Preview({ room }) {
       <div className="row no-print preview-tools">
         <label>지면 크기
           <select value={size} onChange={(e) => setSize(e.target.value)}>
+            <option value="A2">A2 대판</option>
             <option value="A3">A3 벽신문</option>
             <option value="A4">A4</option>
           </select>
@@ -1474,19 +1737,94 @@ function Preview({ room }) {
   );
 }
 
-/* 신문 한 호 지면. 현재 호 미리보기와 지난 신문 보기가 함께 쓴다.
-   기사가 한 면을 넘으면 자동으로 2면, 3면으로 나뉜다. */
+/* 학생용 신문 보기 링크(?view=코드): 코드 입력 없이 승인 기사 지면만 본다.
+   만드는 중인 호에 승인 기사가 없으면 가장 최근 발행호를 보여 준다. */
+function PublicView({ code }) {
+  const [state, setState] = useState({ loading: true, room: null, issue: '', date: '', articles: [], error: '' });
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        await ensureAnonymousAuth();
+        const snap = await getDoc(doc(db, 'rooms', code));
+        if (!snap.exists()) throw new Error('그 코드의 신문이 없어요. 링크를 다시 확인해 주세요.');
+        const room = { code, ...snap.data() };
+        const published = publishedOf(room);
+        const candidates = [
+          { issue: String(room.issue), date: room.date },
+          ...[...published].reverse(),
+        ];
+        for (const cand of candidates) {
+          const col = collection(db, 'rooms', code, 'articles');
+          const q = cand.issue === String(room.issue) && published.length === 0
+            ? query(col, where('status', '==', 'approved'))
+            : query(col, where('issue', '==', cand.issue), where('status', '==', 'approved'));
+          const asnap = await getDocs(q);
+          const articles = asnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder);
+          if (articles.length > 0 || cand === candidates[candidates.length - 1]) {
+            if (alive) setState({ loading: false, room, issue: cand.issue, date: cand.date, articles, error: '' });
+            return;
+          }
+        }
+      } catch (e) {
+        if (alive) setState({
+          loading: false, room: null, issue: '', date: '', articles: [],
+          error: e?.code ? studentError(e, '신문 보기') : e.message,
+        });
+      }
+    })();
+    return () => { alive = false; };
+  }, [code]);
+
+  if (state.loading) return <main className="card narrow"><p>신문을 불러오는 중이에요…</p></main>;
+  if (state.error || !state.room) {
+    return (
+      <main className="card narrow">
+        <h2>신문을 열 수 없어요</h2>
+        <p>{state.error || '신문을 찾을 수 없어요.'}</p>
+      </main>
+    );
+  }
+  const size = sizeOf(state.room.size);
+  return (
+    <main>
+      <div className="row no-print preview-tools">
+        <span className="hint">{state.room.name} 제{state.issue}호 · 승인된 기사만 보여 줘요.</span>
+        <button className="primary" onClick={() => window.print()}>인쇄 · PDF 저장</button>
+      </div>
+      <style>{`@media print { @page { size: ${size} portrait; margin: 10mm; } }`}</style>
+      <Sheet room={state.room} issue={state.issue} date={state.date} size={size}
+        articles={state.articles} />
+    </main>
+  );
+}
+
+/* 신문 한 호 지면. 현재 호 미리보기·지난 신문 보기·학생용 보기가 함께 쓴다.
+   기사가 한 면을 넘으면 자동으로 2면, 3면으로 나뉜다.
+   지면 스타일·컬러/흑백·언어·발행 정보는 방 설정(settingsOf)을 따른다. */
+const TYPE_EN = { '학급 소식': 'Class News', '인터뷰': 'Interview', '자유 기사': 'Feature' };
 function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false }) {
-  const size = sizeProp === 'A4' ? 'A4' : 'A3';
+  const size = sizeOf(sizeProp || room.size);
+  const settings = settingsOf(room);
+  const en = settings.language === 'en';
   const pages = useMemo(() => paginateArticles(articles, size), [articles, size]);
   const totalPages = pages.length;
+  const dateLabel = en && /^\d{4}-\d{2}-\d{2}$/.test(date || '')
+    ? new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })
+      .format(new Date(`${date}T00:00:00Z`))
+    : date;
+  const issueLabel = en ? `No. ${issue}` : `제${issue}호`;
+  const pageLabel = (idx) => (en
+    ? `Page ${idx + 1}${totalPages > 1 ? ` of ${totalPages}` : ''}`
+    : `${idx + 1}면${totalPages > 1 ? ` / 전체 ${totalPages}면` : ''}`);
+  const byline = (author) => (en ? `By ${author}` : `${author} 기자`);
 
   const renderArticle = (a, kind) => (
     <article key={a.id} className={kind === 'lead' ? 'lead-article' : 'general-article'}>
-      <span className="kicker">{a.type}</span>
+      <span className="kicker">{en ? (TYPE_EN[a.type] || a.type) : a.type}</span>
       {kind === 'lead' ? <h2>{a.title}</h2> : <h3>{a.title}</h3>}
       {a.subtitle && <p className={kind === 'lead' ? 'lead-subtitle' : 'subtitle'}>{a.subtitle}</p>}
-      <p className="byline">{a.author} 기자</p>
+      <p className="byline">{byline(a.author)}</p>
       {a.photo && (
         <figure>
           <img src={a.photo} alt={a.photoCaption || a.title} />
@@ -1500,27 +1838,38 @@ function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false }
   return (
     <div className="issue-sheets">
       {pages.map((page, pageIdx) => (
-        <div key={pageIdx} className={`sheet ${size.toLowerCase()}`}>
+        <div key={pageIdx}
+          className={`sheet ${size.toLowerCase()} style-${settings.sheetStyle} ${settings.colorMode} lang-${settings.language}`}>
           {pageIdx === 0 ? (
             <header className="masthead">
               <div className="masthead-meta">
-                <span>제{issue}호</span><span>{date}</span>
-                {showCode && <span>참여 코드 {room.code}</span>}
-                <span>1면{totalPages > 1 ? ` / 전체 ${totalPages}면` : ''}</span>
+                <span>{issueLabel}</span><span>{dateLabel}</span>
+                {showCode && <span>{en ? 'Join code' : '참여 코드'} {room.code}</span>}
+                <span>{pageLabel(0)}</span>
               </div>
               <h1>{room.name}</h1>
+              {(settings.publisher || settings.editorName) && (
+                <p className="masthead-publisher">
+                  {settings.publisher}
+                  {settings.publisher && settings.editorName ? ' · ' : ''}
+                  {settings.editorName
+                    ? `${en ? 'Editor' : '발행인'} ${settings.editorName}` : ''}
+                </p>
+              )}
               <div className="masthead-rule" />
             </header>
           ) : (
             <header className="page-header">
               <strong>{room.name}</strong>
-              <span>제{issue}호 {pageIdx + 1}면</span>
-              <span>{date}</span>
+              <span>{issueLabel} · {pageLabel(pageIdx)}</span>
+              <span>{dateLabel}</span>
             </header>
           )}
 
           {articles.length === 0 && (
-            <p className="empty-sheet">이 호에는 승인된 기사가 없어요.</p>
+            <p className="empty-sheet">
+              {en ? 'No approved articles in this issue yet.' : '이 호에는 승인된 기사가 없어요.'}
+            </p>
           )}
           {page.lead && renderArticle(page.lead, 'lead')}
           {page.general.length > 0 && (
@@ -1530,22 +1879,35 @@ function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false }
           )}
           {page.shorts.length > 0 && (
             <section className="shorts-strip">
-              <h3>짧은 소식</h3>
+              <h3>{en ? 'Briefs' : '짧은 소식'}</h3>
               <div className="shorts-grid">
                 {page.shorts.map((a) => (
                   <article key={a.id}>
-                    <strong>{textOf(a.title, '제목 없음')}</strong>
+                    <strong>{textOf(a.title, en ? 'Untitled' : '제목 없음')}</strong>
                     <p>{textOf(a.body)}</p>
-                    <span className="byline">{textOf(a.author, '이름 없음')} 기자</span>
+                    <span className="byline">{byline(textOf(a.author, en ? 'Anonymous' : '이름 없음'))}</span>
                   </article>
                 ))}
               </div>
             </section>
           )}
 
+          {pageIdx === totalPages - 1 && settings.editorNote && (
+            <section className="editor-note">
+              <h3>{en ? "Editor's Note" : '편집장의 말'}</h3>
+              {settings.editorNote.split(/\n+/).map((para, i) => <p key={i}>{para}</p>)}
+              {(settings.publisher || settings.editorName) && (
+                <p className="editor-note-sign">
+                  {[settings.publisher, settings.editorName].filter(Boolean).join(' · ')}
+                </p>
+              )}
+            </section>
+          )}
+
           <footer className="sheet-footer">
-            {room.name} 제{issue}호 · {date} 발행 · {pageIdx + 1}면
-            {totalPages > 1 ? ` / 전체 ${totalPages}면` : ''}
+            {en
+              ? `${room.name} ${issueLabel} · Published ${dateLabel} · ${pageLabel(pageIdx)}`
+              : `${room.name} 제${issue}호 · ${date} 발행 · ${pageLabel(pageIdx)}`}
           </footer>
         </div>
       ))}
