@@ -25,7 +25,11 @@ rules_version = '2';
 // - 옛 비밀번호 방식의 claim(비밀번호 해시로 주인 이전) 경로는 제거했다.
 //   ownerUid가 없는 옛 방은 학생 입장은 되지만 교사 관리는 할 수 없으니
 //   새 방을 만들어 쓰는 것을 권장한다.
-// - 미승인(검토 중·반려) 기사는 방 주인만 읽을 수 있다. 승인 기사만 공개다.
+// - 미승인(검토 중·반려) 기사는 방 주인과 제출한 본인(uid 일치)만 읽을 수
+//   있다. 승인 기사만 공개다. 학생 "내 기사 상태"는 uid 조건 쿼리로 본인
+//   기사만 조회한다. 반려 사유(rejectReason)는 주인만 쓰고 본인이 읽는다.
+// - 발행 스냅샷(그 호의 이름·발행처·발행인·편집장의 말·스타일·컬러·언어·
+//   크기)은 publishedIssues 기록 안에 함께 저장되며 주인만 수정할 수 있다.
 // - 학생 제출은 허용 필드만, 길이 제한 안에서, 방의 현재 호수와 같은
 //   호수로만, 방이 열려 있고 기사 접수가 마감되지 않았을 때만 허용한다.
 //   접수 마감은 acceptingArticles=false로 표시하며, 방 삭제 때 쓰는
@@ -70,11 +74,16 @@ service cloud.firestore {
     // createdAt은 서버 시각(serverTimestamp)과 같아야 하고, order(앱의
     // Date.now())는 미래로 조작해 지면 순서를 앞당기지 못하게 상한을 둔다.
     // 앱 제출 필드(type/title/subtitle/body/useQuote/quote/photo/photoCaption/
-    // author/status/issue/order/createdAt)와 정확히 맞춘 목록이다.
+    // author/status/issue/order/createdAt/uid)와 정확히 맞춘 목록이다.
     // 인용구는 선택 옵션이라 useQuote(체크 여부)와 quote 모두 필수 목록에는 없다.
+    // uid는 "내 기사 상태"용 본인 식별자로, 있으면 반드시 제출자 본인의
+    // uid여야 한다(남의 uid를 적어 그 사람 목록에 끼워 넣을 수 없다).
+    // 옛 앱 화면(uid 없음) 제출도 계속 허용한다.
     function validSubmission(code, d) {
       return d.keys().hasOnly(['type', 'title', 'subtitle', 'body', 'useQuote', 'quote',
-          'photo', 'photoCaption', 'author', 'status', 'issue', 'order', 'createdAt'])
+          'photo', 'photoCaption', 'author', 'status', 'issue', 'order', 'createdAt',
+          'uid'])
+        && (!('uid' in d) || d.uid == request.auth.uid)
         && d.keys().hasAll(['type', 'title', 'body', 'author', 'status',
           'issue', 'order', 'createdAt'])
         && d.type in ['학급 소식', '인터뷰', '자유 기사']
@@ -111,7 +120,10 @@ service cloud.firestore {
         && (!('photoSize' in d)
           || (d.photoSize is number && d.photoSize >= 40 && d.photoSize <= 100))
         && (!('type' in d) || (d.type is string && d.type.size() <= 20))
-        && (!('author' in d) || (d.author is string && d.author.size() <= 50));
+        && (!('author' in d) || (d.author is string && d.author.size() <= 50))
+        && (!('uid' in d) || (d.uid is string && d.uid.size() <= 128))
+        && (!('rejectReason' in d)
+          || (d.rejectReason is string && d.rejectReason.size() <= 300));
     }
     // 주인 방 정보 수정 검증. 옛 방에 없는 필드는 기본값으로 통과시키고,
     // 호수·이름·크기·명단·신문 설정 형태를 본다.
@@ -180,8 +192,13 @@ service cloud.firestore {
       }
 
       match /articles/{articleId} {
-        // 승인 기사만 공개. 검토 중·반려는 방 주인만 읽는다.
-        allow get, list: if resource.data.get('status', '') == 'approved' || isOwner(code);
+        // 승인 기사만 공개. 검토 중·반려는 방 주인과 제출한 본인(uid 일치)만
+        // 읽는다. 본인 목록 쿼리는 where('uid','==',내 uid)여야 한다.
+        allow get, list: if resource.data.get('status', '') == 'approved'
+          || isOwner(code)
+          || (signedIn()
+            && resource.data.get('uid', '') != ''
+            && resource.data.get('uid', '') == request.auth.uid);
         // 학생 제출: 익명 로그인 후, 방이 열려 있고 기사 접수가 마감되지
         // 않았을 때, 검토 중 상태로만, 현재 호수로만, 명단에 있는 이름으로만
         // (명단이 비어 있거나 형태가 깨졌으면 이름 직접 입력 허용)
