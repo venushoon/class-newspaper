@@ -15,6 +15,8 @@ rules_version = '2';
 //   허용한다. 비밀번호 증명을 문서에 쓰지 않으므로, 구독 중인 학생 화면에
 //   증명이 전달되는 일이 없다. 어느 기기에서든 구글 로그인하면 내 방이 열린다.
 // - 방 목록(list)은 ownerUid가 내 uid인 방만 조회할 수 있다(내 방 목록용).
+//   방 정보 수정·방 삭제·기사 삭제는 주인만 가능하고, 방 삭제 때
+//   private 문서도 주인만 함께 지울 수 있다(읽기는 차단 유지).
 // - 옛 비밀번호 방식 방은 코드+비밀번호가 맞으면 ownerUid를 구글 uid로
 //   이전(claim)해 연결한다. 증명은 읽기 차단된 private/claim에만 쓴다.
 //   연결 후에는 비밀번호가 필요 없다.
@@ -97,7 +99,9 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/rooms/$(code)).data.ownerUid == request.auth.uid
           && request.resource.data.hash is string
           && request.resource.data.hash.size() == 64;
-        allow read, update, delete: if false;
+        allow read, update: if false;
+        // 방 삭제 때 주인만 함께 지울 수 있다(읽기는 여전히 차단).
+        allow delete: if isOwner(code);
       }
 
       // 기존 방 연결 증명. 비밀번호 해시가 맞는 쓰기만 허용하고 아무도 읽을 수 없다.
@@ -105,7 +109,8 @@ service cloud.firestore {
         allow create, update: if googleSignedIn()
           && request.resource.data.uid == request.auth.uid
           && request.resource.data.proof == teacherHashOf(code);
-        allow read, delete: if false;
+        allow read: if false;
+        allow delete: if isOwner(code);
       }
 
       match /articles/{articleId} {
