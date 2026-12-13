@@ -15,6 +15,23 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      // 배포 직후 옛 캐시가 사라진 번들을 불러오면 빈 화면만 남는다.
+      // 일정 시간 뒤에도 앱이 안 뜨면 새로고침 안내를 보여 준다.
+      window.setTimeout(function () {
+        var root = document.getElementById('root');
+        if (root && root.childElementCount === 0) {
+          root.innerHTML =
+            '<main style="max-width:460px;margin:60px auto;padding:28px 24px;' +
+            'background:#fffef7;border-radius:3px;font-family:sans-serif;line-height:1.7">' +
+            '<h2>화면을 불러오지 못했어요</h2>' +
+            '<p>새 버전이 배포된 직후에는 옛 화면이 남아 빈 화면이 될 수 있어요. ' +
+            '아래 버튼으로 새로고침해 주세요.</p>' +
+            '<button onclick="location.reload()" style="font-size:17px;padding:10px 22px;' +
+            'cursor:pointer">새로고침하기</button></main>';
+        }
+      }, 8000);
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
