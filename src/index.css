@@ -439,9 +439,6 @@ textarea { line-height: 1.65; resize: vertical; }
 }
 .my-room-pick strong { font-size: 17px; overflow-wrap: break-word; }
 .my-room-pick span { font-size: 13px; opacity: .75; white-space: nowrap; }
-.link-room { margin-top: 18px; border-top: 1.5px dashed rgba(255, 253, 240, .35); padding-top: 12px; }
-.link-room summary { cursor: pointer; font-weight: 700; font-size: 14.5px; color: rgba(255, 253, 240, .9); }
-.link-room .primary { width: 100%; margin-top: 6px; }
 .code-entry { margin-top: 16px; }
 .code-entry .row { flex-wrap: nowrap; }
 .code-entry .row button { white-space: nowrap; align-self: end; }
@@ -457,8 +454,14 @@ textarea { line-height: 1.65; resize: vertical; }
 .count-chips { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
 .count-chip {
   border: 2px solid var(--ink); border-radius: 4px; padding: 3px 12px;
-  font-size: 14px; background: #fff;
+  font-size: 14px; background: #fff; cursor: pointer; box-shadow: none;
+  white-space: nowrap;
 }
+.count-chip:hover { transform: translateY(-1px); }
+.count-chip.on { background: var(--ink); color: #fffdf0; }
+.count-chip.pending.on { background: var(--pen-blue); border-color: var(--pen-blue); }
+.count-chip.approved.on { background: var(--stamp); border-color: var(--stamp); }
+.count-chip.rejected.on { background: #666; border-color: #666; }
 .count-chip strong { font-family: var(--display); font-size: 19px; margin-left: 2px; }
 .count-chip.pending { border-color: var(--pen-blue); color: var(--pen-blue); }
 .count-chip.approved { border-color: var(--stamp); color: var(--stamp); background: #fdf0ee; }
@@ -471,6 +474,7 @@ textarea { line-height: 1.65; resize: vertical; }
 .article-actions button { padding: 6px 13px; font-size: 14.5px; border-radius: 6px; }
 .approve-btn { background: var(--board); color: var(--chalk); font-weight: 700; }
 .reject-btn { color: var(--stamp); border-color: var(--stamp); box-shadow: 2px 2px 0 var(--stamp); }
+.edit-btn { font-weight: 700; border-color: var(--pen-blue); color: var(--pen-blue); box-shadow: 2px 2px 0 var(--pen-blue); }
 .teacher-side { position: sticky; top: 16px; }
 .side-card { padding: 18px 20px; margin-bottom: 18px; }
 .side-card h3 { font-size: 20px; margin-top: 0; }
