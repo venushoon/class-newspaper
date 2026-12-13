@@ -474,3 +474,48 @@ input[type="file"] { font-size: 15px; padding: 10px; }
   .sheet { box-shadow: none; max-width: none; padding: 0; }
   .kicker { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
+
+/* ---------- 명단 관리 · 발행/지난 신문 (선생님) ---------- */
+.roster-add { flex-wrap: nowrap; align-items: stretch; margin: 10px 0; }
+.roster-add input { margin-top: 0; flex: 1 1 auto; }
+.roster-list, .archive-list { list-style: none; margin: 8px 0; padding: 0; }
+.roster-list li, .archive-list li {
+  display: flex; align-items: center; gap: 7px;
+  padding: 7px 0; border-top: 1.5px dashed #c3d4c6;
+}
+.roster-list li:first-child, .archive-list li:first-child { border-top: none; }
+.roster-name { flex: 1 1 auto; min-width: 0; font-weight: 700; overflow-wrap: break-word; }
+.roster-list input { margin-top: 0; flex: 1 1 auto; padding: 7px 10px; }
+.roster-list button, .archive-list button { padding: 5px 11px; font-size: 13.5px; }
+.roster-bulk { margin-top: 12px; }
+.roster-bulk summary { cursor: pointer; font-weight: 700; font-size: 14px; color: var(--board); }
+.roster-bulk textarea { margin-top: 10px; }
+.roster-bulk .primary { margin-top: 10px; }
+.publish-btn { width: 100%; }
+.archive-list .hint { flex: 1 1 auto; min-width: 0; }
+.check-row {
+  display: flex; align-items: center; gap: 9px;
+  font-size: 14.5px; margin: 14px 0 4px; cursor: pointer;
+}
+.check-row input { width: 20px; height: 20px; margin: 0; flex: 0 0 auto; accent-color: var(--board); }
+.archive-all-btn { font-size: 21px; }
+.archive-tools > button { height: 50px; }
+
+/* 지난 신문: 호마다 한 장씩, 인쇄하면 호마다 새 쪽 */
+.archive-sheets .sheet { margin-bottom: 34px; }
+.archive-sheets .sheet:last-child { margin-bottom: 0; }
+
+/* 짧은 소식 띠 */
+.shorts-strip { border-top: 2px solid #141414; margin-top: 10px; padding-top: 12px; }
+.shorts-strip h3 { margin: 0 0 12px; font-size: 18px; letter-spacing: 3px; }
+.shorts-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+.shorts-grid p { line-height: 1.65; margin: 5px 0; overflow-wrap: break-word; }
+.sheet-footer {
+  text-align: center; font-size: 12.5px; color: #444; font-family: var(--body);
+  border-top: 1px solid #999; margin-top: 20px; padding-top: 9px;
+}
+
+@media print {
+  .archive-sheets .sheet { margin-bottom: 0; break-after: page; page-break-after: always; }
+  .archive-sheets .sheet:last-child { break-after: auto; page-break-after: auto; }
+}
