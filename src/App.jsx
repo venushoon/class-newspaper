@@ -48,9 +48,25 @@ const normalizeRoster = (list) => [...new Set(
     .filter(Boolean),
 )].slice(0, 200);
 const studentsOf = (room) => normalizeRoster(room?.students);
+// 발행 스냅샷: 발행할 때 그 호의 설정(신문 이름·발행처·발행인·편집장의 말·
+// 스타일·컬러/흑백·언어·크기)을 publishedIssues 기록에 함께 저장한다.
+// 지난호 지면·학부모 링크는 현재 방 설정이 아니라 이 스냅샷으로 그린다.
+// 스냅샷이 없는 옛 호 기록은 {issue, date}만 남아 현재 설정으로 폴백한다.
+const snapshotOf = (r) => {
+  const snap = {};
+  if (typeof r?.name === 'string' && r.name.trim()) snap.name = r.name.trim().slice(0, 40);
+  if (['A2', 'A3', 'A4'].includes(r?.size)) snap.size = r.size;
+  if (['classic', 'modern', 'times'].includes(r?.sheetStyle)) snap.sheetStyle = r.sheetStyle;
+  if (['color', 'mono'].includes(r?.colorMode)) snap.colorMode = r.colorMode;
+  if (['ko', 'en'].includes(r?.language)) snap.language = r.language;
+  if (typeof r?.publisher === 'string') snap.publisher = r.publisher.slice(0, 60);
+  if (typeof r?.editorName === 'string') snap.editorName = r.editorName.slice(0, 40);
+  if (typeof r?.editorNote === 'string') snap.editorNote = r.editorNote.slice(0, 1000);
+  return snap;
+};
 const publishedOf = (room) => asArray(room?.publishedIssues)
   .filter((r) => r && typeof r === 'object' && r.issue != null)
-  .map((r) => ({ issue: String(r.issue), date: String(r.date || '') }))
+  .map((r) => ({ issue: String(r.issue), date: String(r.date || ''), ...snapshotOf(r) }))
   .sort((x, y) => Number(x.issue) - Number(y.issue));
 
 // 신문 설정(지면 스타일·컬러·언어·발행 정보·기사 접수). 옛 방에는 필드가
@@ -113,7 +129,14 @@ async function publishIssue(room, articles, showToast) {
     ? `\n검토 중 기사 ${pendingCount}건은 제${currentIssue}호에 남고 다음 호 지면에는 나오지 않아요.`
     : '';
   if (!confirm(`제${currentIssue}호를 발행하고 제${nextIssue}호를 시작할까요?${warn}`)) return null;
-  const record = { issue: currentIssue, date: room.date };
+  const snapSettings = settingsOf(room);
+  const record = {
+    issue: currentIssue, date: room.date,
+    name: textOf(room.name).trim().slice(0, 40), size: sizeOf(room.size),
+    sheetStyle: snapSettings.sheetStyle, colorMode: snapSettings.colorMode,
+    language: snapSettings.language, publisher: snapSettings.publisher,
+    editorName: snapSettings.editorName, editorNote: snapSettings.editorNote,
+  };
   const data = {
     publishedIssues: [
       ...publishedOf(room).filter((r) => String(r.issue) !== currentIssue), record,
@@ -652,9 +675,11 @@ export default function App() {
         />
       )}
       {view === 'write' && room && (
-        <WriteArticle room={room} studentName={studentName} showToast={showToast}
+        <WriteArticle room={room} studentName={studentName} authUser={authUser}
+          showToast={showToast}
           onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
-          onSubmitted={() => showToast('기사를 제출했어요. 선생님 확인을 기다려 주세요.')} />
+          onSubmitted={(msg) => showToast(
+            msg || '기사를 제출했어요. 아래 "내 기사 상태"에서 확인할 수 있어요.')} />
       )}
       {view === 'teacher' && (
         <Teacher
@@ -874,7 +899,7 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
 }
 
 /* ---------------- 학생 기사 작성 ---------------- */
-function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange }) {
+function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onRoomChange }) {
   // 초안 자동 저장: 메뉴를 옮기거나 새로고침해도 쓴 글이 남는다.
   const draftKey = `cn-draft-${room.code}-${studentName || '이름 없음'}`;
   const [draft] = useState(() => {
@@ -892,6 +917,30 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
   const [useQuote, setUseQuote] = useState(draft.useQuote === true); // 기본 해제
   const [busy, setBusy] = useState(false);
   const [issueNotice, setIssueNotice] = useState('');
+  // 내 기사 상태: 제출할 때 익명 uid를 기사에 저장하고, 같은 uid 기사만
+  // 조회한다(규칙이 본인 기사 읽기를 허용). 다른 기기·브라우저에서는
+  // 익명 uid가 달라 보이지 않는다.
+  const [myUid, setMyUid] = useState(authUser?.uid || '');
+  const [myArticles, setMyArticles] = useState(null); // null=불러오는 중
+  const [myArticlesBlocked, setMyArticlesBlocked] = useState(false);
+  useEffect(() => {
+    if (authUser?.uid) setMyUid(authUser.uid);
+    else ensureAnonymousAuth().then((uid) => { if (uid) setMyUid(uid); });
+  }, [authUser?.uid]);
+  useEffect(() => {
+    if (!myUid) return;
+    const q = query(collection(db, 'rooms', room.code, 'articles'),
+      where('uid', '==', myUid));
+    return onSnapshot(q, (snap) => {
+      setMyArticlesBlocked(false);
+      setMyArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => byOrder(b, a)));
+    }, () => {
+      // 규칙 재게시 전이면 본인 기사 읽기가 막혀 조회 전체가 거부된다.
+      setMyArticlesBlocked(true);
+      setMyArticles([]);
+    });
+  }, [room.code, myUid]);
   const seenIssueRef = useRef(String(room.issue));
   const bodyRef = useRef(null);
 
@@ -949,7 +998,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
     }
     setBusy(true);
     try {
-      await ensureAnonymousAuth();
+      const submitUid = await ensureAnonymousAuth();
       // 제출 직전에 방을 다시 읽어, 발행으로 호수가 바뀌었으면 새 호수로 제출한다.
       const snap = await getDoc(doc(db, 'rooms', room.code));
       if (!snap.exists()) throw new Error('방을 찾을 수 없어요. 선생님께 참여 코드를 다시 확인해 주세요.');
@@ -976,24 +1025,53 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
         photo, photoCaption: photoCaption.trim(),
         author: (studentName || '이름 없음').trim().slice(0, 20),
         status: 'pending', issue: freshIssue, order: Date.now(), createdAt: serverTimestamp(),
+        // 내 기사 상태 조회용 본인 uid. 규칙 재게시 전에는 허용 필드가
+        // 아니라 거부될 수 있어, 그때는 uid를 빼고 다시 낸다(아래 폴백).
+        ...(submitUid ? { uid: submitUid } : {}),
       };
-      try {
-        await addDoc(collection(db, 'rooms', room.code, 'articles'), payload);
-      } catch (e) {
+      let submittedWithoutUid = false;
+      const trySubmit = async (data) => {
+        try {
+          await addDoc(collection(db, 'rooms', room.code, 'articles'), data);
+          return true;
+        } catch (e) {
+          if (e?.code !== 'permission-denied') throw e;
+          return false;
+        }
+      };
+      if (!await trySubmit(payload)) {
         // 발행 직후 호수가 바뀌어 거부됐으면 새 호수로 한 번 다시 낸다.
-        if (e?.code !== 'permission-denied') throw e;
         const snap2 = await getDoc(doc(db, 'rooms', room.code));
         const issue2 = String(snap2.data()?.issue ?? '');
-        if (!snap2.exists() || issue2 === payload.issue || !validIssueInput(issue2)) throw e;
-        await addDoc(collection(db, 'rooms', room.code, 'articles'),
-          { ...payload, issue: issue2 });
-        onRoomChange?.(snap2.data());
-        setIssueNotice(`선생님이 새 호를 시작했어요. 이 기사는 제${issue2}호로 제출됐어요.`);
+        let done = false;
+        if (snap2.exists() && issue2 !== payload.issue && validIssueInput(issue2)) {
+          done = await trySubmit({ ...payload, issue: issue2 });
+          if (done) {
+            onRoomChange?.(snap2.data());
+            setIssueNotice(`선생님이 새 호를 시작했어요. 이 기사는 제${issue2}호로 제출됐어요.`);
+          }
+        }
+        if (!done && payload.uid) {
+          // 규칙 재게시 전(uid 필드 미허용)이면 uid를 빼고 제출한다.
+          // 기사는 제출되지만 이 기사는 "내 기사 상태"에 보이지 않는다.
+          const { uid: _uid, ...withoutUid } = payload;
+          const retryIssue = snap2.exists() && validIssueInput(issue2)
+            ? issue2 : payload.issue;
+          done = await trySubmit({ ...withoutUid, issue: retryIssue });
+          if (done) submittedWithoutUid = true;
+        }
+        if (!done) {
+          const err = new Error('permission-denied');
+          err.code = 'permission-denied';
+          throw err;
+        }
       }
       try { sessionStorage.removeItem(draftKey); } catch {}
       setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption('');
       setQuote(''); setUseQuote(false); setSix({});
-      onSubmitted();
+      onSubmitted(submittedWithoutUid
+        ? '기사를 제출했어요. 다만 선생님이 규칙을 게시하기 전이라 이 기사는 "내 기사 상태"에 보이지 않아요.'
+        : '');
     } catch (e) {
       // 위에서 만든 안내 문구는 그대로, 그 외 오류는 친절한 문구로 바꾼다.
       showToast(e?.code ? studentError(e, '기사를 제출할 수 없었어요.') : e.message);
@@ -1112,6 +1190,52 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
         </details>
       </aside>
       </div>
+      <section className="card my-articles" aria-label="내 기사 상태">
+        <h3>내 기사 상태</h3>
+        {myArticles === null && <p className="hint">내 기사를 불러오는 중이에요…</p>}
+        {myArticlesBlocked && (
+          <p className="hint">
+            아직 내 기사 상태를 볼 수 없어요. 선생님이 새 규칙을 게시하면
+            제출한 기사의 검토 중·승인·반려 상태가 여기에 보여요.
+          </p>
+        )}
+        {myArticles !== null && !myArticlesBlocked && myArticles.length === 0 && (
+          <p className="hint">
+            이 기기에서 제출한 기사가 아직 없어요. 기사를 제출하면
+            검토 중·승인·반려 상태가 여기에 보여요.
+          </p>
+        )}
+        {(myArticles || []).map((a) => (
+          <article key={a.id} className={`my-article-row ${a.status || ''}`}>
+            <div className="article-head">
+              <span className={`badge ${a.status || ''}`}>
+                {a.status === 'pending' ? '검토 중'
+                  : a.status === 'approved' ? '승인'
+                    : a.status === 'rejected' ? '반려' : a.status || '상태 없음'}
+              </span>
+              <strong>{textOf(a.title, '제목 없음')}</strong>
+              <span className="hint">
+                제{issueOf(a, room)}호 · {textOf(a.type, '학급 소식')}
+              </span>
+            </div>
+            {a.status === 'rejected' && textOf(a.rejectReason).trim() && (
+              <p className="reject-reason">
+                <strong>선생님 말씀:</strong> {textOf(a.rejectReason).trim()}
+              </p>
+            )}
+            {a.status === 'rejected' && !textOf(a.rejectReason).trim() && (
+              <p className="hint">반려됐어요. 고쳐서 다시 제출해 보세요.</p>
+            )}
+            {a.status === 'approved' && (
+              <p className="hint">승인 도장을 받았어요. 신문에 실려요.</p>
+            )}
+          </article>
+        ))}
+        <p className="hint">
+          내 기사 상태는 이 기기(브라우저)에서 제출한 기사만 보여요.
+          다른 기기에서 낸 기사는 보이지 않아요.
+        </p>
+      </section>
     </main>
   );
 }
@@ -1123,6 +1247,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [geminiKey, setGeminiKeyState] = useState(getGeminiKey());
   const [polish, setPolish] = useState(null); // {id, before, after}
   const [editing, setEditing] = useState(null);
+  const [rejecting, setRejecting] = useState(null); // {id, reason} 반려 사유 입력 중
   const [busy, setBusy] = useState(false);
   const [newStudent, setNewStudent] = useState('');
   const [editingStudent, setEditingStudent] = useState(null); // {idx, value}
@@ -1370,6 +1495,22 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const listedArticles = statusFilter === 'all'
     ? visibleArticles
     : visibleArticles.filter((a) => a.status === statusFilter);
+  // 명단 대비 제출 현황판: 보고 있는 호 기사 기준으로 학생별 제출 여부와
+  // 승인/검토 중/반려 수를 센다. 명단에 없는 이름으로 낸 기사도 따로 센다.
+  const rosterStudents = studentsOf(room);
+  const boardRows = rosterStudents.map((name) => {
+    const mine = visibleArticles.filter((a) => textOf(a.author).trim() === name);
+    return {
+      name, total: mine.length,
+      pending: mine.filter((a) => a.status === 'pending').length,
+      approved: mine.filter((a) => a.status === 'approved').length,
+      rejected: mine.filter((a) => a.status === 'rejected').length,
+    };
+  });
+  const notSubmitted = boardRows.filter((r) => r.total === 0);
+  const extraAuthors = [...new Set(visibleArticles
+    .map((a) => textOf(a.author).trim())
+    .filter((n) => n && !rosterStudents.includes(n)))];
   const openIssueEdit = (issue) => {
     setEditing(null); setPolish(null); setArchive(null); setStatusFilter('all');
     setEditIssue(String(issue) === currentIssue ? null : String(issue));
@@ -1387,10 +1528,14 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     if (code !== room.code) showToast(`'${data.name}' 방으로 전환했어요.`);
   };
 
-  const setStatus = async (a, status) => {
+  const setStatus = async (a, status, rejectReason = '') => {
     try {
-      await writeDoc(artRef(a.id), { status });
+      // 반려 사유는 학생 "내 기사 상태"에 보인다. 승인하면 사유를 지운다.
+      await writeDoc(artRef(a.id), status === 'rejected'
+        ? { status, rejectReason: rejectReason.trim().slice(0, 300) }
+        : { status, rejectReason: deleteField() });
       delete thumbCacheRef.current[String(visibleIssue)];
+      setRejecting(null);
       showToast(status === 'approved'
         ? `'${textOf(a.title, '제목 없음')}' 기사에 승인 도장을 찍었어요.`
         : `'${textOf(a.title, '제목 없음')}' 기사를 반려했어요.`);
@@ -1570,11 +1715,34 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
 
   // ---- 신문 설정 · 참여 안내 ----
   const roomSettings = settingsOf(room);
+  // 지난호 편집 중 설정 정책: 신문 설정 화면은 그 호의 발행 스냅샷을 고친다.
+  // 지금 만드는 호의 방 설정은 바뀌지 않는다. 현재 호에서는 방 설정을 고치고,
+  // 발행할 때 그 설정이 스냅샷으로 저장된다. 이미 발행한 호는 각자 스냅샷을
+  // 유지하므로 현재 설정을 바꿔도 지난호·학부모 링크 모습이 바뀌지 않는다.
+  const pastRecord = isPastEdit
+    ? publishedIssues.find((r) => String(r.issue) === visibleIssue) : null;
   const openSettings = () => {
-    setSettingsForm({
-      date: room.date || todaySeoul(), issue: currentIssue, size: sizeOf(room.size),
-      ...roomSettings,
-    });
+    if (isPastEdit && pastRecord) {
+      setSettingsForm({
+        date: pastRecord.date || room.date || todaySeoul(),
+        issue: visibleIssue,
+        size: sizeOf(pastRecord.size || room.size),
+        name: pastRecord.name || room.name || '',
+        sheetStyle: pastRecord.sheetStyle || roomSettings.sheetStyle,
+        colorMode: pastRecord.colorMode || roomSettings.colorMode,
+        language: pastRecord.language || roomSettings.language,
+        publisher: pastRecord.publisher ?? roomSettings.publisher,
+        editorName: pastRecord.editorName ?? roomSettings.editorName,
+        editorNote: pastRecord.editorNote ?? roomSettings.editorNote,
+        acceptingArticles: roomSettings.acceptingArticles,
+      });
+    } else {
+      setSettingsForm({
+        date: room.date || todaySeoul(), issue: currentIssue, size: sizeOf(room.size),
+        name: room.name || '',
+        ...roomSettings,
+      });
+    }
     setTab('settings');
   };
   const saveSettings = async () => {
@@ -1582,6 +1750,31 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     if (!f) return;
     if (!validIssueInput(f.issue)) { showToast('호수는 1~999 숫자로 입력해 주세요.'); return; }
     if (!f.date) { showToast('발행일을 골라 주세요.'); return; }
+    if (isPastEdit && pastRecord) {
+      // 지난호 스냅샷만 고친다. 현재 호 방 설정·기사 접수 상태는 그대로다.
+      const name = (f.name || '').trim().slice(0, 40);
+      if (!name) { showToast('신문 이름을 입력해 주세요.'); return; }
+      const nextPublished = publishedIssues.map((r) => (String(r.issue) === visibleIssue
+        ? {
+          ...r, date: f.date, name, size: f.size,
+          sheetStyle: f.sheetStyle, colorMode: f.colorMode, language: f.language,
+          publisher: f.publisher.trim().slice(0, 60),
+          editorName: f.editorName.trim().slice(0, 40),
+          editorNote: f.editorNote.trim().slice(0, 1000),
+        }
+        : r));
+      setBusy(true);
+      try {
+        await writeDoc(roomRef, { publishedIssues: nextPublished });
+        onRoomChange({ publishedIssues: nextPublished });
+        showToast(`제${visibleIssue}호 설정을 저장했어요. 이 호 지면과 학부모 링크에만 반영돼요.`);
+      } catch (e) {
+        showToast(e?.code === 'permission-denied'
+          ? '설정 저장이 거부됐어요. 이 방의 주인 계정인지 확인해 주세요.'
+          : `설정 저장 실패: ${e.message}`);
+      } finally { setBusy(false); }
+      return;
+    }
     if (f.issue !== currentIssue
       && publishedIssues.some((r) => r.issue === f.issue)) {
       showToast(`제${f.issue}호는 이미 발행한 호예요. 발행한 호수와 겹치지 않게 해 주세요.`);
@@ -1634,14 +1827,21 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const copyLink = (kind, label) => copyText(roomLink(kind, room.code), `${label} 링크`);
   // 지난 신문 보기 (선생님 로그인 후에만)
   if (archive) {
-    const size = archiveSize || room.size || 'A3';
+    const archiveRecord = archive !== 'all'
+      ? publishedIssues.find((r) => String(r.issue) === archive) : null;
+    // 단일 호는 발행 스냅샷 크기가 기본, 전체 PDF는 한 가지 용지로 통일한다.
+    const size = archiveSize || archiveRecord?.size || room.size || 'A3';
     const sheets = archive === 'all'
       ? [
-          ...publishedIssues.map((r) => ({ issue: String(r.issue), date: r.date })),
-          ...(includeCurrent ? [{ issue: currentIssue, date: room.date }] : []),
+          ...publishedIssues.map((r) => ({
+            issue: String(r.issue), date: r.date, snapshot: r,
+          })),
+          ...(includeCurrent
+            ? [{ issue: currentIssue, date: room.date, snapshot: null }] : []),
         ]
-      : [publishedIssues.find((r) => String(r.issue) === archive)
-          || { issue: archive, date: room.date }];
+      : [archiveRecord
+          ? { issue: archive, date: archiveRecord.date, snapshot: archiveRecord }
+          : { issue: archive, date: room.date, snapshot: null }];
     return (
       <main>
         <div className="row no-print preview-tools archive-tools">
@@ -1669,7 +1869,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         {archiveLoading && <p className="hint no-print">신문을 불러오는 중이에요…</p>}
         <div className="archive-sheets">
           {sheets.map((sh) => (
-            <Sheet key={sh.issue} room={room} issue={sh.issue} date={sh.date} size={size}
+            <Sheet key={sh.issue} room={room} issue={sh.issue} date={sh.date}
+              size={archive === 'all' ? size : (archiveSize || sh.snapshot?.size || size)}
+              snapshot={sh.snapshot}
               articles={archiveArticles[sh.issue] || []} />
           ))}
         </div>
@@ -1730,6 +1932,15 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             ))}
           </div>
         </div>
+        {rosterStudents.length > 0 && (
+          <p className="hint board-summary">
+            제출 현황: {rosterStudents.length - notSubmitted.length}/{rosterStudents.length}명 제출
+            {notSubmitted.length > 0
+              ? ` · 아직 안 낸 학생: ${notSubmitted.map((r) => r.name).join(', ')}`
+              : ' · 전원 제출했어요'}
+            {' '}(자세히 보기는 명단 메뉴)
+          </p>
+        )}
         {visibleArticles.length === 0 && <p className="hint">{isPastEdit ? `제${visibleIssue}호에 기사가 없어요.` : <>제{currentIssue}호에 아직 제출된 기사가 없어요. 참여 코드 <strong>{room.code}</strong>를 학생들에게 알려 주세요.</>}</p>}
         {visibleArticles.length > 0 && listedArticles.length === 0 && (
           <p className="hint">이 상태의 기사가 없어요. 위에서 '전체'를 눌러 보세요.</p>
@@ -1744,11 +1955,22 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               <span className="hint">{textOf(a.type, '학급 소식')} · {textOf(a.author, '이름 없음')} 기자</span>
             </div>
             {a.subtitle && <p className="subtitle">{textOf(a.subtitle)}</p>}
+            {a.status === 'rejected' && textOf(a.rejectReason).trim() && (
+              <p className="reject-reason">
+                <strong>반려 사유:</strong> {textOf(a.rejectReason).trim()}
+              </p>
+            )}
             <p className="body-preview">{textOf(a.body)}</p>
             {typeof a.photo === 'string' && a.photo && <img className="photo-thumb" src={a.photo} alt={textOf(a.photoCaption, '기사 사진')} />}
             <div className="row wrap article-actions">
               {a.status !== 'approved' && <button className="approve-btn" onClick={() => setStatus(a, 'approved')}>승인 도장 찍기</button>}
-              {a.status !== 'rejected' && <button className="reject-btn" onClick={() => setStatus(a, 'rejected')}>반려</button>}
+              {a.status !== 'rejected' && (
+                <button className="reject-btn" aria-expanded={rejecting?.id === a.id}
+                  onClick={() => setRejecting(rejecting?.id === a.id
+                    ? null : { id: a.id, reason: textOf(a.rejectReason) })}>
+                  {rejecting?.id === a.id ? '반려 닫기' : '반려'}
+                </button>
+              )}
               <button className="edit-btn" aria-expanded={editing?.id === a.id}
                 onClick={() => setEditing(editing?.id === a.id ? null : {
                   ...a, title: textOf(a.title), subtitle: textOf(a.subtitle),
@@ -1763,6 +1985,22 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               <button disabled={!canMove(a, 1)} onClick={() => move(a, 1)} aria-label="아래로">↓</button>
               <button className="danger" onClick={() => remove(a)}>삭제</button>
             </div>
+            {rejecting?.id === a.id && (
+              <div className="edit-box reject-box">
+                <label>반려 사유 <span className="label-note">선택 · 학생 "내 기사 상태"에 보여요</span>
+                  <textarea rows={3} maxLength={300} value={rejecting.reason}
+                    placeholder="예: 표제가 내용과 달라요. 본문 첫 문장을 제목으로 바꿔 보세요."
+                    onChange={(e) => setRejecting({ ...rejecting, reason: e.target.value })} />
+                </label>
+                <div className="row wrap">
+                  <button className="reject-btn"
+                    onClick={() => setStatus(a, 'rejected', rejecting.reason)}>
+                    {rejecting.reason.trim() ? '사유와 함께 반려하기' : '사유 없이 반려하기'}
+                  </button>
+                  <button onClick={() => setRejecting(null)}>취소</button>
+                </div>
+              </div>
+            )}
             {polish?.id === a.id && (
               <div className="polish-box">
                 <div><h4>원문</h4><strong>{polish.before.title}</strong><p>{polish.before.body}</p></div>
@@ -1876,7 +2114,47 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     </main>
       )}
       {tab === 'roster' && (
-        <main className="teacher-panel"><section className="card side-card">
+        <main className="teacher-panel">
+        <section className="card side-card board-card">
+          <h3>제{visibleIssue}호 제출 현황판</h3>
+          {rosterStudents.length === 0
+            ? <p className="hint">명단이 비어 있어 현황판을 만들 수 없어요. 아래에서 학생을 추가해 주세요.</p>
+            : (
+              <>
+                <p className="hint">
+                  제출 {rosterStudents.length - notSubmitted.length}/{rosterStudents.length}명
+                  · 승인 {counts.approved}건 · 검토 중 {counts.pending}건
+                  · 반려 {counts.rejected}건
+                  {notSubmitted.length > 0
+                    ? ` · 아직 안 낸 학생 ${notSubmitted.length}명`
+                    : ' · 전원 제출했어요'}
+                </p>
+                <ul className="board-list">
+                  {boardRows.map((r) => (
+                    <li key={r.name} className={r.total === 0 ? 'not-submitted' : ''}>
+                      <span className="roster-name">{r.name}</span>
+                      {r.total === 0
+                        ? <span className="badge rejected">안 냄</span>
+                        : (
+                          <span className="board-counts">
+                            {r.approved > 0 && <span className="badge approved">승인 {r.approved}</span>}
+                            {r.pending > 0 && <span className="badge">검토 중 {r.pending}</span>}
+                            {r.rejected > 0 && <span className="badge rejected">반려 {r.rejected}</span>}
+                          </span>
+                        )}
+                    </li>
+                  ))}
+                </ul>
+                {extraAuthors.length > 0 && (
+                  <p className="hint">
+                    명단에 없는 이름으로 낸 기사: {extraAuthors.join(', ')}
+                    (이름을 잘못 골랐는지 확인해 주세요)
+                  </p>
+                )}
+              </>
+            )}
+        </section>
+        <section className="card side-card">
           <h3>학생 명단 {studentsOf(room).length}명</h3>
           <div className="row roster-add">
             <input value={newStudent} maxLength={20} placeholder="추가할 학생 이름"
@@ -1949,13 +2227,33 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       {tab === 'settings' && settingsForm && (
         <main className="card settings-card">
           <h2>신문 설정</h2>
+          {isPastEdit ? (
+            <div className="past-edit-banner" role="status">
+              <strong>제{visibleIssue}호(지난호) 설정 편집 중</strong>
+              <span>
+                여기서 바꾸면 제{visibleIssue}호 발행 스냅샷에만 반영돼요.
+                지금 만드는 제{currentIssue}호 설정은 바뀌지 않아요.
+              </span>
+            </div>
+          ) : (
+            <p className="hint">
+              지금 만드는 제{currentIssue}호 설정이에요. 발행할 때 이 설정이
+              그 호 스냅샷으로 저장되고, 이미 발행한 호는 각자 스냅샷을 유지해요.
+            </p>
+          )}
           <div className="settings-grid">
+            {isPastEdit && (
+              <label>신문 이름 <span className="label-note">이 호 제호</span>
+                <input value={settingsForm.name || ''} maxLength={40}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, name: e.target.value })} />
+              </label>
+            )}
             <label>발행일
               <input type="date" value={settingsForm.date}
                 onChange={(e) => setSettingsForm({ ...settingsForm, date: e.target.value })} />
             </label>
             <label>호수
-              <input value={settingsForm.issue} inputMode="numeric"
+              <input value={settingsForm.issue} inputMode="numeric" disabled={isPastEdit}
                 onChange={(e) => setSettingsForm({
                   ...settingsForm, issue: e.target.value.replace(/\D/g, '').slice(0, 3),
                 })} />
@@ -2213,6 +2511,7 @@ function Preview({ room, authUser, showToast, onRoomChange, initialIncludePendin
 function PublicView({ code, issue: issueParam = '' }) {
   const [state, setState] = useState({
     loading: true, room: null, issue: '', date: '', articles: [], error: '', notice: '',
+    record: null,
   });
   useEffect(() => {
     let alive = true;
@@ -2247,12 +2546,13 @@ function PublicView({ code, issue: issueParam = '' }) {
         if (alive) {
           setState({
             loading: false, room, issue: target.issue, date: target.date,
-            articles, error: '', notice,
+            articles, error: '', notice, record: target,
           });
         }
       } catch (e) {
         if (alive) setState({
           loading: false, room: null, issue: '', date: '', articles: [], notice: '',
+          record: null,
           error: e?.code ? studentError(e, '신문을 볼 수 없었어요.') : e.message,
         });
       }
@@ -2269,19 +2569,19 @@ function PublicView({ code, issue: issueParam = '' }) {
       </main>
     );
   }
-  const size = sizeOf(state.room.size);
+  const size = sizeOf(state.record?.size || state.room.size);
   return (
     <main>
       <div className="row no-print preview-tools">
         <span className="hint">
-          {state.room.name} 제{state.issue}호 발행신문이에요. 승인된 기사만 보여 줘요.
+          {state.record?.name || state.room.name} 제{state.issue}호 발행신문이에요. 승인된 기사만 보여 줘요.
           {state.notice ? ` ${state.notice}` : ''}
         </span>
         <button className="primary" onClick={() => window.print()}>인쇄 · PDF 저장</button>
       </div>
       <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
       <Sheet room={state.room} issue={state.issue} date={state.date} size={size}
-        articles={state.articles} />
+        snapshot={state.record} articles={state.articles} />
     </main>
   );
 }
@@ -2290,9 +2590,16 @@ function PublicView({ code, issue: issueParam = '' }) {
    기사가 한 면을 넘으면 자동으로 2면, 3면으로 나뉜다.
    지면 스타일·컬러/흑백·언어·발행 정보는 방 설정(settingsOf)을 따른다. */
 const TYPE_EN = { '학급 소식': 'Class News', '인터뷰': 'Interview', '자유 기사': 'Feature' };
-function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false, markPending = false }) {
-  const size = sizeOf(sizeProp || room.size);
-  const settings = settingsOf(room);
+function Sheet({
+  room, issue, date, size: sizeProp, articles,
+  showCode = false, markPending = false, snapshot = null,
+}) {
+  // 발행 스냅샷이 있으면 그 호 설정으로, 없으면(현재 호·옛 호) 방 설정으로 그린다.
+  const snap = snapshot ? snapshotOf(snapshot) : {};
+  const effRoom = { ...room, ...snap };
+  const paperName = snap.name || room.name;
+  const size = sizeOf(sizeProp || snap.size || room.size);
+  const settings = settingsOf(effRoom);
   const en = settings.language === 'en';
   const pages = useMemo(() => paginateArticles(articles, size), [articles, size]);
   const totalPages = pages.length;
@@ -2343,7 +2650,7 @@ function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false, 
                 {showCode && <span className="no-print">{en ? 'Join code' : '참여 코드'} {room.code}</span>}
                 <span>{pageLabel(0)}</span>
               </div>
-              <h1>{room.name}</h1>
+              <h1>{paperName}</h1>
               {(settings.publisher || settings.editorName) && (
                 <p className="masthead-publisher">
                   {settings.publisher}
@@ -2356,7 +2663,7 @@ function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false, 
             </header>
           ) : (
             <header className="page-header">
-              <strong>{room.name}</strong>
+              <strong>{paperName}</strong>
               <span>{issueLabel} · {pageLabel(pageIdx)}</span>
               <span>{dateLabel}</span>
             </header>
@@ -2404,8 +2711,8 @@ function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false, 
 
           <footer className="sheet-footer">
             {en
-              ? `${room.name} ${issueLabel} · Published ${dateLabel} · ${pageLabel(pageIdx)}`
-              : `${room.name} 제${issue}호 · ${date} 발행 · ${pageLabel(pageIdx)}`}
+              ? `${paperName} ${issueLabel} · Published ${dateLabel} · ${pageLabel(pageIdx)}`
+              : `${paperName} 제${issue}호 · ${date} 발행 · ${pageLabel(pageIdx)}`}
           </footer>
         </div>
       ))}
