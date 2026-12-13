@@ -10,7 +10,7 @@ import {
 import PaperList, {
   parentLink, parentNoticeText, PublishedLinkBox, thumbOfArticles,
 } from './paper-list.jsx';
-import { textOf, byOrder, roomLink, copyText as copyTextUtil } from './util.js';
+import { textOf, byOrder, roomLink, isPubId, copyText as copyTextUtil } from './util.js';
 import {
   makeRoomCode, todaySeoul, compressPhoto,
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
@@ -66,7 +66,13 @@ const snapshotOf = (r) => {
 };
 const publishedOf = (room) => asArray(room?.publishedIssues)
   .filter((r) => r && typeof r === 'object' && r.issue != null)
-  .map((r) => ({ issue: String(r.issue), date: String(r.date || ''), ...snapshotOf(r) }))
+  .map((r) => ({
+    issue: String(r.issue),
+    date: String(r.date || ''),
+    ...snapshotOf(r),
+    ...(isPubId(r.pubId) ? { pubId: r.pubId } : {}),
+    ...(r.publicHidden === true ? { publicHidden: true } : {}),
+  }))
   .sort((x, y) => Number(x.issue) - Number(y.issue));
 
 // 신문 설정(지면 스타일·컬러·언어·발행 정보·기사 접수). 옛 방에는 필드가
@@ -113,30 +119,161 @@ async function countIssueArticles(code, issue, noPublished) {
   const snap = await getCountFromServer(noPublished ? query(col) : query(col, where('issue', '==', issue)));
   return snap.data().count;
 }
+const PUBLIC_LINK_NOTICE = '신문 보는 주소가 바뀌었어요. 담임 선생님이 새로 보내 주신 링크로 들어와 주세요.';
+
+// 공개 기사 사본 생성: 학생 uid·status·rejectReason·원 order는 제외하고
+// 정렬용 순번(0, 1, 2...)만 다시 매긴다.
+function buildPublicArticleData(a, orderIdx) {
+  const data = {
+    type: textOf(a?.type, '학급 소식').slice(0, 20),
+    title: textOf(a?.title, '제목 없음').slice(0, 200),
+    subtitle: textOf(a?.subtitle).slice(0, 200),
+    body: textOf(a?.body).slice(0, 10000),
+    useQuote: a?.useQuote === true,
+    quote: textOf(a?.quote).slice(0, 120),
+    photo: typeof a?.photo === 'string' && a.photo.startsWith('data:image/') ? a.photo : '',
+    photoCaption: textOf(a?.photoCaption).slice(0, 200),
+    author: textOf(a?.author, '이름 없음').slice(0, 50),
+    order: orderIdx,
+  };
+  if (hasManualPhotoSize(a)) data.photoSize = Math.round(Number(a.photoSize));
+  return data;
+}
+
+// Firestore 배치 요청 크기 한도(10MiB)를 넘지 않게 기사 목록을 청크로 나눈다.
+// 사진(최대 750KB/건)이 20건 이상이어도 안전하게 분할 쓰기한다.
+function chunkPublicArticles(items, maxBytes = 3500000, maxCount = 20) {
+  const chunks = [];
+  let cur = [];
+  let bytes = 0;
+  for (const item of items) {
+    const size = JSON.stringify(item.data).length + 512;
+    if (cur.length > 0 && (cur.length >= maxCount || bytes + size > maxBytes)) {
+      chunks.push(cur);
+      cur = [];
+      bytes = 0;
+    }
+    cur.push(item);
+    bytes += size;
+  }
+  if (cur.length > 0) chunks.push(cur);
+  return chunks;
+}
+
+// 학부모 공개본(publicIssues/{pubId} + 하위 articles) 분할 발행·교정 재발행.
+// 1) ready:false로 문서 생성/전환(분할 쓰기 중간 상태 노출 차단)
+// 2) 기존 공개본 교정 재발행이면 빠진 하위 기사 먼저 삭제
+// 3) 승인 기사 청크 분할 쓰기
+// 4) ready:true 전환
+async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, existingPubId = '' }) {
+  const pubRef = isPubId(existingPubId)
+    ? doc(db, 'publicIssues', existingPubId)
+    : doc(collection(db, 'publicIssues'));
+  const pubId = pubRef.id;
+  const pubMeta = {
+    ownerUid,
+    issue: String(record.issue),
+    date: textOf(record.date || todaySeoul()),
+    name: textOf(record.name, '우리반 신문').trim().slice(0, 40) || '우리반 신문',
+    size: sizeOf(record.size),
+    sheetStyle: ['classic', 'modern', 'times'].includes(record.sheetStyle)
+      ? record.sheetStyle : 'classic',
+    colorMode: record.colorMode === 'mono' ? 'mono' : 'color',
+    language: record.language === 'en' ? 'en' : 'ko',
+    publisher: textOf(record.publisher).slice(0, 60),
+    editorName: textOf(record.editorName).slice(0, 40),
+    editorNote: textOf(record.editorNote).slice(0, 1000),
+    ready: false,
+    updatedAt: serverTimestamp(),
+  };
+  await setDoc(pubRef, pubMeta);
+
+  const sorted = [...(Array.isArray(approvedArticles) ? approvedArticles : [])].sort(byOrder);
+  const nextIds = new Set(sorted.map((a) => a.id));
+
+  if (isPubId(existingPubId)) {
+    const existingSnap = await getDocs(collection(db, 'publicIssues', pubId, 'articles'));
+    const stale = existingSnap.docs.filter((d) => !nextIds.has(d.id));
+    for (let i = 0; i < stale.length; i += 400) {
+      const batch = writeBatch(db);
+      stale.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+  }
+
+  const prepared = sorted.map((a, idx) => ({ id: a.id, data: buildPublicArticleData(a, idx) }));
+  for (const chunk of chunkPublicArticles(prepared)) {
+    const batch = writeBatch(db);
+    chunk.forEach(({ id, data }) => {
+      batch.set(doc(db, 'publicIssues', pubId, 'articles', id), data);
+    });
+    await batch.commit();
+  }
+
+  await updateDoc(pubRef, { ready: true, updatedAt: serverTimestamp() });
+  return pubId;
+}
+
+// 공개본 문서와 하위 기사를 모두 삭제한다(공개 중단·발행호 삭제·방 삭제 공용).
+async function deletePublicIssueDocs(pubId) {
+  if (!isPubId(pubId)) return;
+  try {
+    const snap = await getDocs(collection(db, 'publicIssues', pubId, 'articles'));
+    for (let i = 0; i < snap.docs.length; i += 400) {
+      const batch = writeBatch(db);
+      snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+  } catch { /* 하위 기사가 없거나 이미 지워졌으면 계속 */ }
+  try {
+    await deleteDoc(doc(db, 'publicIssues', pubId));
+  } catch { /* 이미 지워졌으면 무시 */ }
+}
+
+async function fetchIssueApprovedArticles(code, issue, noPublished = false) {
+  const col = collection(db, 'rooms', code, 'articles');
+  const q = noPublished
+    ? query(col, where('status', '==', 'approved'))
+    : query(col, where('issue', '==', String(issue)), where('status', '==', 'approved'));
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+    .filter((a) => String(a.issue ?? issue) === String(issue))
+    .sort(byOrder);
+}
+
 // 현재 호 발행 공통 흐름: 신문 목록·기사 탭·지면 미리보기가 함께 쓴다.
-// 검토 중 기사 경고와 확인 창을 거치고, 발행 기록을 남긴 뒤 다음 호를 연다.
+// 검토 중 기사 경고와 확인 창을 거치고, publicIssues 공개본을 분할 생성한 뒤
+// 방 문서에 pubId를 포함한 발행 기록을 남기고 다음 호를 연다.
 // 취소·호수 오류면 null, 성공하면 { record, data }를 돌려준다.
-async function publishIssue(room, articles, showToast) {
+async function publishIssue(room, articles, ownerUid, showToast) {
   const currentIssue = String(room.issue);
   if (!validIssueInput(currentIssue) || Number(currentIssue) >= 999) {
     showToast('현재 호수가 올바르지 않아요. 방 목록에서 방 정보의 호수를 1~998 숫자로 고쳐 주세요.');
     return null;
   }
   const nextIssue = String(Number(currentIssue) + 1);
-  const pendingCount = articles.filter(
+  const approvedArticles = (articles || []).filter(
+    (a) => issueOf(a, room) === currentIssue && a.status === 'approved').sort(byOrder);
+  const pendingCount = (articles || []).filter(
     (a) => issueOf(a, room) === currentIssue && a.status === 'pending').length;
   const warn = pendingCount > 0
     ? `\n검토 중 기사 ${pendingCount}건은 제${currentIssue}호에 남고 다음 호 지면에는 나오지 않아요.`
     : '';
   if (!confirm(`제${currentIssue}호를 발행하고 제${nextIssue}호를 시작할까요?${warn}`)) return null;
   const snapSettings = settingsOf(room);
-  const record = {
+  const baseRecord = {
     issue: currentIssue, date: room.date,
     name: textOf(room.name).trim().slice(0, 40), size: sizeOf(room.size),
     sheetStyle: snapSettings.sheetStyle, colorMode: snapSettings.colorMode,
     language: snapSettings.language, publisher: snapSettings.publisher,
     editorName: snapSettings.editorName, editorNote: snapSettings.editorNote,
   };
+  const pubId = await writePublicIssueSnapshot({
+    ownerUid,
+    record: baseRecord,
+    approvedArticles,
+  });
+  const record = { ...baseRecord, pubId };
   const data = {
     publishedIssues: [
       ...publishedOf(room).filter((r) => String(r.issue) !== currentIssue), record,
@@ -144,7 +281,7 @@ async function publishIssue(room, articles, showToast) {
     issue: nextIssue, date: todaySeoul(),
   };
   // issue 필드 없는 옛 기사 귀속과 방 문서 발행을 한 배치로 원자적으로 쓴다.
-  const legacy = articles.filter((x) => x.issue == null);
+  const legacy = (articles || []).filter((x) => x.issue == null);
   for (let i = 0; i < legacy.length; i += 400) {
     const batch = writeBatch(db);
     legacy.slice(i, i + 400).forEach((a) => batch.update(
@@ -311,6 +448,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
   const enterByCode = async (code) => {
     setBusyCode(code);
     try {
+      await ensureAnonymousAuth();
       const snap = await getDoc(doc(db, 'rooms', code));
       if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); return; }
       const data = snap.data();
@@ -404,6 +542,9 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
       for (const id of ['teacher', 'claim']) {
         try { await deleteDoc(doc(db, 'rooms', r.code, 'private', id)); }
         catch (e) { if (e?.code === 'permission-denied') privateLeft = true; }
+      }
+      for (const rec of publishedOf(r)) {
+        if (isPubId(rec.pubId)) await deletePublicIssueDocs(rec.pubId);
       }
       await deleteDoc(doc(db, 'rooms', r.code));
       setRooms((list) => list.filter((x) => x.code !== r.code));
@@ -554,12 +695,13 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
 }
 
 export default function App() {
-  // 학부모용 발행신문 링크(?view=코드&issue=호수)로 열면 발행한 호의
-  // 승인 기사 지면만 읽기 전용으로 보여 준다.
-  const publicCode = paramCode(urlParam('view'));
-  const publicIssue = validIssueInput(urlParam('issue')) ? urlParam('issue') : '';
+  // 학부모용 발행신문 링크(?view=pubId): 무작위 공개 ID로 publicIssues만 조회한다.
+  // 구형 ?view=코드 링크도 rooms를 조회하지 않고 안내 화면으로 끊는다.
+  const rawViewParam = urlParam('view').trim();
+  const hasViewParam = rawViewParam !== '';
+  const publicId = isPubId(rawViewParam) ? rawViewParam : '';
   const joinParamCode = paramCode(urlParam('code'));
-  const [view, setView] = useState(publicCode ? 'public' : 'home');
+  const [view, setView] = useState(hasViewParam ? 'public' : 'home');
   const [room, setRoom] = useState(null); // {code, name, issue, date, size, students, status}
   const [studentName, setStudentName] = useState(session.get('student'));
   const [authUser, setAuthUser] = useState(null);
@@ -570,10 +712,11 @@ export default function App() {
   const [previewIntent, setPreviewIntent] = useState(null); // {includePending, nonce}
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
 
-  // 로그인 상태를 구독한다. 처음에는 학생용 익명 세션을 만들고,
-  // 선생님이 구글 로그인하면 그 계정으로 바뀐다.
+  // 로그인 상태를 구독한다. 학부모 공개 화면에서는 로그인 없이 열람한다.
   useEffect(() => watchAuth(setAuthUser), []);
-  useEffect(() => { ensureAnonymousAuth(); }, []);
+  useEffect(() => {
+    if (!hasViewParam) ensureAnonymousAuth();
+  }, [hasViewParam]);
 
   const toastTimerRef = useRef(null);
   const showToast = (msg) => {
@@ -582,25 +725,39 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToast(''), 3500);
   };
 
-  // 새로고침해도 방에 남아 있게: 저장된 코드로 방 정보 복원
+  // 새로고침해도 방에 남아 있게: 익명/구글 로그인 완료 후 저장된 코드로 방 정보 복원.
+  // 학부모 공개 화면(?view=)에서는 rooms를 절대 조회하지 않는다.
   useEffect(() => {
+    if (hasViewParam) return;
     const code = session.get('code');
     if (!db || !code) return;
-    getDoc(doc(db, 'rooms', code)).then((snap) => {
-      if (snap.exists()) setRoom({ code, ...snap.data() });
-    }).catch(() => {});
-  }, []);
+    let alive = true;
+    ensureAnonymousAuth()
+      .then(() => (alive ? getDoc(doc(db, 'rooms', code)) : null))
+      .then((snap) => {
+        if (alive && snap?.exists()) setRoom({ code, ...snap.data() });
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [hasViewParam]);
 
   // 방 문서를 구독해 발행(호수 변경)·명단 변경이 열려 있는 화면에도 반영되게 한다.
+  // rules에서 rooms get이 signedIn()이므로 인증 완료 후 구독을 시작한다.
   const roomCode = room?.code;
   useEffect(() => {
-    if (!db || !roomCode) return;
-    return onSnapshot(doc(db, 'rooms', roomCode), (snap) => {
-      if (snap.exists()) {
-        setRoom((r) => (r && r.code === roomCode ? { code: roomCode, ...snap.data() } : r));
-      }
-    }, () => {});
-  }, [roomCode]);
+    if (hasViewParam || !db || !roomCode) return;
+    let alive = true;
+    let unsub = () => {};
+    ensureAnonymousAuth().then(() => {
+      if (!alive) return;
+      unsub = onSnapshot(doc(db, 'rooms', roomCode), (snap) => {
+        if (snap.exists()) {
+          setRoom((r) => (r && r.code === roomCode ? { code: roomCode, ...snap.data() } : r));
+        }
+      }, () => {});
+    });
+    return () => { alive = false; unsub(); };
+  }, [hasViewParam, roomCode]);
 
   const enterRoom = (code, data, intent) => {
     session.set('code', code);
@@ -655,7 +812,7 @@ export default function App() {
       </header>
 
       <ErrorBoundary key={`${view}-${room?.code || 'noroom'}`}>
-      {view === 'public' && publicCode && <PublicView code={publicCode} issue={publicIssue} />}
+      {view === 'public' && <PublicView pubId={publicId} />}
       {view === 'home' && (
         <Home
           authUser={authUser}
@@ -790,6 +947,7 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
     if (![6, 8].includes(code.length)) { showToast('참여 코드를 입력해 주세요. (새 방 8자리, 옛 방 6자리)'); return; }
     setBusy(true);
     try {
+      await ensureAnonymousAuth();
       const snap = await getDoc(doc(db, 'rooms', code));
       if (!snap.exists()) { showToast('그 코드의 방이 없어요. 코드를 다시 확인해 주세요.'); setJoinRoom(null); return; }
       const data = snap.data();
@@ -859,13 +1017,14 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
       <section className="card role-student">
         <p className="role-tag">학생 기자용</p>
         <h2>기자로 참여하기</h2>
-        <label>참여 코드
-          <div className="row">
-            <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
-              placeholder="참여 코드 숫자" inputMode="numeric" autoComplete="off" className="code-input" />
-            <button disabled={busy} onClick={() => lookupRoom()}>방 찾기</button>
-          </div>
-        </label>
+        <label htmlFor="student-join-code" className="code-field-label">참여 코드 (8자리 숫자)</label>
+        <div className="row">
+          <input id="student-join-code" value={joinCode}
+            onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
+            placeholder="8자리 참여 코드 숫자 (옛 방 6자리)" aria-label="참여 코드 8자리 숫자"
+            inputMode="numeric" autoComplete="off" className="code-input" />
+          <button disabled={busy} onClick={() => lookupRoom()}>방 찾기</button>
+        </div>
         {joinRoom && (
           <>
             <p className="hint"><strong>{joinRoom.name} 제{joinRoom.issue}호</strong> 방을 찾았어요. 내 이름을 골라 주세요.</p>
@@ -935,8 +1094,9 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
       setMyArticlesBlocked(false);
       setMyArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => byOrder(b, a)));
-    }, () => {
+    }, (e) => {
       // 규칙 재게시 전이면 본인 기사 읽기가 막혀 조회 전체가 거부된다.
+      console.warn('내 기사 상태 조회 실패:', e?.code || e?.message || e);
       setMyArticlesBlocked(true);
       setMyArticles([]);
     });
@@ -1425,6 +1585,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     }
     setBusy(true);
     try {
+      await ensureAnonymousAuth();
       const snap = await getDoc(doc(db, 'rooms', c));
       if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); return; }
       const data = snap.data();
@@ -1459,15 +1620,14 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             </div>
             <MyRooms authUser={authUser} showToast={showToast} onEnter={onLogin} onDeleted={onRoomDeleted} />
             <div className="code-entry">
-              <label>방 코드로 입장
-                <div className="row">
-                  <input value={codeEntry} inputMode="numeric" autoComplete="off" className="code-input"
-                    placeholder="참여 코드 숫자"
-                    onChange={(e) => setCodeEntry(e.target.value.replace(/\D/g, '').slice(0, 8))}
-                    onKeyDown={(e) => e.key === 'Enter' && enterByCode()} />
-                  <button type="button" disabled={busy} onClick={enterByCode}>입장</button>
-                </div>
-              </label>
+              <label htmlFor="teacher-code-entry" className="code-field-label">방 코드로 입장 (8자리 숫자)</label>
+              <div className="row">
+                <input id="teacher-code-entry" value={codeEntry} inputMode="numeric" autoComplete="off" className="code-input"
+                  placeholder="8자리 참여 코드 숫자 (옛 방 6자리)" aria-label="방 코드 8자리 숫자"
+                  onChange={(e) => setCodeEntry(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                  onKeyDown={(e) => e.key === 'Enter' && enterByCode()} />
+                <button type="button" disabled={busy} onClick={enterByCode}>입장</button>
+              </div>
             </div>
             <p className="hint login-hint">새 방 만들기는 시작 화면에서 할 수 있어요.</p>
           </>
@@ -1529,6 +1689,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   };
 
   const setStatus = async (a, status, rejectReason = '') => {
+    if (isPastEdit && status === 'approved') {
+      showToast('이미 발행된 호는 여기서 승인할 수 없어요. "현재 호로 복사"를 이용해 주세요.');
+      return;
+    }
     try {
       // 반려 사유는 학생 "내 기사 상태"에 보인다. 승인하면 사유를 지운다.
       await writeDoc(artRef(a.id), status === 'rejected'
@@ -1542,8 +1706,39 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     } catch (e) { showToast(`변경 실패: ${e.message}`); }
   };
 
+  // 지난호의 대기 기사를 현재 호로 복사(원본은 유지, 현재 호에 pending으로 새로 생성).
+  const copyToCurrentIssue = async (a) => {
+    if (!confirm(`'${textOf(a.title, '제목 없음')}' 기사를 현재 제${currentIssue}호로 복사할까요?\n원본은 제${visibleIssue}호에 그대로 남고, 제${currentIssue}호 검토 중 기사로 추가돼요.`)) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const payload = {
+        type: textOf(a.type, '학급 소식').slice(0, 20),
+        title: textOf(a.title, '제목 없음').slice(0, 200),
+        subtitle: textOf(a.subtitle).slice(0, 200),
+        body: textOf(a.body).slice(0, 10000),
+        useQuote: a.useQuote === true,
+        quote: textOf(a.quote).slice(0, 120),
+        photo: typeof a.photo === 'string' && a.photo.startsWith('data:image/') ? a.photo : '',
+        photoCaption: textOf(a.photoCaption).slice(0, 200),
+        author: textOf(a.author, '이름 없음').slice(0, 50),
+        status: 'pending',
+        issue: currentIssue,
+        order: Date.now(),
+        createdAt: serverTimestamp(),
+      };
+      if (typeof a.uid === 'string' && a.uid && a.uid.length <= 128) payload.uid = a.uid;
+      if (hasManualPhotoSize(a)) payload.photoSize = Math.round(Number(a.photoSize));
+      await addDoc(collection(db, 'rooms', room.code, 'articles'), payload);
+      showToast(`'${textOf(a.title, '제목 없음')}' 기사를 제${currentIssue}호로 복사했어요.`);
+    } catch (e) { showToast(`복사 실패: ${e.message}`); }
+    finally { setBusy(false); }
+  };
+
   // 순서 변경은 같은 상태 기사끼리 자리를 바꾼다. 전체 목록에서 이웃과 바꾸면
   // 승인 기사 사이에 검토 중 기사가 끼어 있을 때 지면 순서가 안 바뀐 것처럼 보인다.
+  // order>=0 규칙에 맞춰 0 미만 값이 생기지 않도록 보정한다(order 0인 옛 기사 포함).
   const sameStatus = (a) => visibleArticles.filter((x) => x.status === a.status);
   const canMove = (a, dir) => {
     const same = sameStatus(a);
@@ -1555,18 +1750,29 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     if (!other) return;
     try {
       const batch = writeBatch(db);
-      if ((a.order ?? 0) === (other.order ?? 0)) {
-        batch.update(artRef(a.id), { order: (other.order ?? 0) + dir * 0.001, teacherProof: deleteField() });
+      const oa = Math.max(0, Number(a.order) || 0);
+      const oo = Math.max(0, Number(other.order) || 0);
+      if (oa === oo) {
+        const candidate = oo + dir * 0.001;
+        if (candidate < 0) {
+          batch.update(artRef(a.id), { order: 0, teacherProof: deleteField() });
+          batch.update(artRef(other.id), { order: oo + 1, teacherProof: deleteField() });
+        } else {
+          batch.update(artRef(a.id), { order: candidate, teacherProof: deleteField() });
+        }
       } else {
-        batch.update(artRef(a.id), { order: other.order, teacherProof: deleteField() });
-        batch.update(artRef(other.id), { order: a.order, teacherProof: deleteField() });
+        batch.update(artRef(a.id), { order: oo, teacherProof: deleteField() });
+        batch.update(artRef(other.id), { order: oa, teacherProof: deleteField() });
       }
       await batch.commit();
     } catch (e) { showToast(`순서 변경 실패: ${e.message}`); }
   };
 
   const remove = async (a) => {
-    if (!confirm(`'${a.title}' 기사를 지울까요?`)) return;
+    const pastWarn = isPastEdit && a.status === 'approved'
+      ? '\n공개 지면은 바뀌지 않아요. 공개본까지 반영하려면 신문 목록에서 "공개본 다시 만들기"를 눌러 주세요.'
+      : '';
+    if (!confirm(`'${a.title}' 기사를 지울까요?${pastWarn}`)) return;
     try { await deleteDoc(artRef(a.id)); }
     catch (e) { showToast(`삭제 실패: ${e.message}`); }
   };
@@ -1625,13 +1831,104 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const publishNext = async () => {
     setBusy(true);
     try {
-      const result = await publishIssue(room, articles || [], showToast);
+      const result = await publishIssue(room, articles || [], authUser.uid, showToast);
       if (!result) return;
       onRoomChange(result.data);
       setLastPublished(result.record);
       showToast(`제${result.record.issue}호를 발행했어요. 학부모용 링크를 복사해 보내세요.`);
     } catch (e) { showToast(`발행 실패: ${e.message}`); }
     finally { setBusy(false); }
+  };
+
+  // pubId가 없는 구형 발행호에 새 학부모 공개본을 만든다.
+  const createPublicLink = async (rec) => {
+    if (busy) return;
+    if (!confirm(`제${rec.issue}호의 학부모용 공개 링크를 만들까요?\n지금 이 호에 승인된 기사와 설정 기준으로 공개본이 만들어져요.`)) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const approvedList = await fetchIssueApprovedArticles(room.code, rec.issue, false);
+      const snap = { ...settingsOf(room), name: room.name, size: sizeOf(room.size), ...rec };
+      const pubId = await writePublicIssueSnapshot({
+        ownerUid: authUser.uid,
+        record: snap,
+        approvedArticles: approvedList,
+      });
+      const nextPublished = publishedIssues.map((r) => (String(r.issue) === String(rec.issue)
+        ? { ...r, pubId, publicHidden: false } : r));
+      await writeDoc(roomRef, { publishedIssues: nextPublished });
+      onRoomChange({ publishedIssues: nextPublished });
+      showToast(`제${rec.issue}호 학부모용 공개 링크를 만들었어요.`);
+    } catch (e) { showToast(`공개 링크 만들기 실패: ${e.message}`); }
+    finally { setBusy(false); }
+  };
+
+  // 교정 재발행: 같은 pubId를 덮어써 이미 보낸 학부모 링크가 깨지지 않게 한다.
+  const republishPublicIssue = async (rec) => {
+    if (busy || !isPubId(rec.pubId)) return;
+    if (!confirm(`제${rec.issue}호 공개본을 지금 승인된 기사와 설정으로 다시 만들까요?\n학부모 링크는 그대로 유지돼요.`)) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const approvedList = await fetchIssueApprovedArticles(room.code, rec.issue, false);
+      const snap = { ...settingsOf(room), name: room.name, size: sizeOf(room.size), ...rec };
+      await writePublicIssueSnapshot({
+        ownerUid: authUser.uid,
+        record: snap,
+        approvedArticles: approvedList,
+        existingPubId: rec.pubId,
+      });
+      if (rec.publicHidden) {
+        const nextPublished = publishedIssues.map((r) => (String(r.issue) === String(rec.issue)
+          ? { ...r, publicHidden: false } : r));
+        await writeDoc(roomRef, { publishedIssues: nextPublished });
+        onRoomChange({ publishedIssues: nextPublished });
+      }
+      showToast(`제${rec.issue}호 공개본을 다시 만들었어요. 학부모 링크는 그대로 유지돼요.`);
+    } catch (e) { showToast(`공개본 다시 만들기 실패: ${e.message}`); }
+    finally { setBusy(false); }
+  };
+
+  // 공개 중단 / 재공개 토글: 중단 시 publicIssues를 삭제해 링크를 즉시 막고,
+  // 재공개 시 같은 pubId로 복원한다.
+  const togglePublicVisibility = async (rec) => {
+    if (busy || !isPubId(rec.pubId)) return;
+    if (rec.publicHidden) {
+      if (!confirm(`제${rec.issue}호를 같은 학부모 링크로 다시 공개할까요?`)) return;
+      setBusy(true);
+      try {
+        const approvedList = await fetchIssueApprovedArticles(room.code, rec.issue, false);
+        const snap = { ...settingsOf(room), name: room.name, size: sizeOf(room.size), ...rec };
+        await writePublicIssueSnapshot({
+          ownerUid: authUser.uid,
+          record: snap,
+          approvedArticles: approvedList,
+          existingPubId: rec.pubId,
+        });
+        const nextPublished = publishedIssues.map((r) => (String(r.issue) === String(rec.issue)
+          ? { ...r, publicHidden: false } : r));
+        await writeDoc(roomRef, { publishedIssues: nextPublished });
+        onRoomChange({ publishedIssues: nextPublished });
+        showToast(`제${rec.issue}호를 같은 링크로 다시 공개했어요.`);
+      } catch (e) { showToast(`다시 공개 실패: ${e.message}`); }
+      finally { setBusy(false); }
+    } else {
+      if (!confirm(`제${rec.issue}호 학부모 링크를 지금 중단할까요?\n중단하면 링크가 열리지 않아요. 나중에 같은 링크로 다시 공개할 수 있어요.`)) {
+        return;
+      }
+      setBusy(true);
+      try {
+        await deletePublicIssueDocs(rec.pubId);
+        const nextPublished = publishedIssues.map((r) => (String(r.issue) === String(rec.issue)
+          ? { ...r, publicHidden: true } : r));
+        await writeDoc(roomRef, { publishedIssues: nextPublished });
+        onRoomChange({ publishedIssues: nextPublished });
+        showToast(`제${rec.issue}호 공개를 중단했어요.`);
+      } catch (e) { showToast(`공개 중단 실패: ${e.message}`); }
+      finally { setBusy(false); }
+    }
   };
 
   // 발행 완료 호 삭제: 그 호 기사(전 상태)와 발행 기록을 함께 지운다.
@@ -1659,6 +1956,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
         await batch.commit();
       }
+      if (isPubId(rec.pubId)) await deletePublicIssueDocs(rec.pubId);
       const nextPublished = publishedIssues.filter((r) => String(r.issue) !== issue);
       await writeDoc(roomRef, { publishedIssues: nextPublished });
       onRoomChange({ publishedIssues: nextPublished });
@@ -1690,6 +1988,11 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   };
 
   const applyPolish = async () => {
+    if (isPastEdit && polish?.before?.status === 'approved') {
+      if (!confirm('공개 지면은 바뀌지 않아요. 이 호의 편집본만 수정할까요?\n공개본까지 반영하려면 신문 목록에서 "공개본 다시 만들기"를 눌러 주세요.')) {
+        return;
+      }
+    }
     try {
       await writeDoc(artRef(polish.id), polish.after);
       setPolish(null);
@@ -1698,6 +2001,11 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   };
 
   const saveEdit = async () => {
+    if (isPastEdit && editing?.status === 'approved') {
+      if (!confirm('공개 지면은 바뀌지 않아요. 이 호의 편집본만 수정할까요?\n공개본까지 반영하려면 신문 목록에서 "공개본 다시 만들기"를 눌러 주세요.')) {
+        return;
+      }
+    }
     try {
       await writeDoc(artRef(editing.id), {
         title: editing.title, subtitle: editing.subtitle, body: editing.body,
@@ -1863,6 +2171,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             {archive === 'all'
               ? `제${sheets[0]?.issue}호부터 ${sheets.length}개 호를 순서대로, 호마다 새 쪽으로 인쇄해요. 인쇄 창에서 'PDF로 저장'을 고르세요.`
               : `인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장'을 고르면 돼요.`}
+            {' '}인쇄 옵션: 배경 그래픽 켜기 / 여백 최소
           </span>
         </div>
         <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
@@ -1914,8 +2223,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       <section className="card review-card">
         {isPastEdit && (
           <div className="past-edit-banner" role="status">
-            <strong>제{visibleIssue}호 편집 중 (지난호)</strong>
-            <span>발행된 신문을 고치고 있어요. 학생 제출은 제{currentIssue}호로 계속 받아요.</span>
+            <strong>이미 발행된 제{visibleIssue}호예요.</strong>
+            <span>여기서 승인해도 학부모에게 보이는 지면은 바뀌지 않아요. 공개본을 고치려면 신문 목록에서 '공개본 다시 만들기'를 눌러 주세요.</span>
             <button onClick={() => openIssueEdit(currentIssue)}>제{currentIssue}호로 돌아가기</button>
           </div>
         )}
@@ -1963,7 +2272,18 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             <p className="body-preview">{textOf(a.body)}</p>
             {typeof a.photo === 'string' && a.photo && <img className="photo-thumb" src={a.photo} alt={textOf(a.photoCaption, '기사 사진')} />}
             <div className="row wrap article-actions">
-              {a.status !== 'approved' && <button className="approve-btn" onClick={() => setStatus(a, 'approved')}>승인 도장 찍기</button>}
+              {a.status !== 'approved' && (
+                <button className="approve-btn" disabled={isPastEdit}
+                  title={isPastEdit ? "이미 발행된 호는 여기서 승인할 수 없어요. '현재 호로 복사'를 이용해 주세요." : undefined}
+                  onClick={() => setStatus(a, 'approved')}>
+                  승인 도장 찍기
+                </button>
+              )}
+              {isPastEdit && a.status === 'pending' && (
+                <button disabled={busy} onClick={() => copyToCurrentIssue(a)}>
+                  현재 호로 복사
+                </button>
+              )}
               {a.status !== 'rejected' && (
                 <button className="reject-btn" aria-expanded={rejecting?.id === a.id}
                   onClick={() => setRejecting(rejecting?.id === a.id
@@ -2206,6 +2526,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           publishNext={publishNext} openIssueEdit={openIssueEdit}
           goPreview={goPreview} openSettings={openSettings}
           copyText={copyText} deletePublishedIssue={deletePublishedIssue}
+          republishPublicIssue={republishPublicIssue}
+          togglePublicVisibility={togglePublicVisibility}
+          createPublicLink={createPublicLink}
           setArchive={setArchive} includeCurrent={includeCurrent}
           setIncludeCurrent={setIncludeCurrent} />
       )}
@@ -2337,29 +2660,53 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           <button className="primary" onClick={() => copyLink('code', '학생 참여')}>참여 링크 복사</button>
           <h3>학부모용 발행신문 링크</h3>
           <p className="hint">
-            발행한 호만 코드 입력 없이 읽기 전용으로 열려요. 만드는 중인 호는 열리지 않아요.
-            가정통신문이나 학급 알림에 링크를 붙여넣어 보내세요.
+            발행한 호만 코드 입력 없이 읽기 전용으로 열려요. 만드는 중인 호와 학생 참여 코드는 노출되지 않아요.
+            예전에 보낸 구형 링크(?view=코드)는 더 이상 열리지 않으니 새 링크로 다시 보내 주세요.
+            (이미 보낸 구형 링크의 참여 코드는 학생 입장에 계속 쓰이므로, 코드 노출이 걱정될 때만 새 방을 만들어 이용해 주세요.)
           </p>
           {publishedIssues.length === 0
             ? <p className="hint">아직 발행한 신문이 없어요. 첫 호를 발행하면 학부모용 링크가 생겨요.</p>
-            : [...publishedIssues].reverse().map((rec, i) => (
-              <div key={rec.issue} className="parent-link-row">
-                <strong>제{rec.issue}호{rec.date ? ` · ${rec.date}` : ''}{i === 0 ? ' (최신)' : ''}</strong>
-                <p className="link-box">{parentLink(room.code, rec.issue)}</p>
-                <div className="row wrap">
-                  <button className="primary"
-                    onClick={() => copyText(parentLink(room.code, rec.issue), `제${rec.issue}호 학부모용 링크`)}>
-                    제{rec.issue}호 링크 복사
-                  </button>
-                  {i === 0 && (
-                    <button onClick={() => copyText(parentNoticeText(room, rec), '가정통신문 안내 문구')}>
-                      가정통신문 문구 복사
-                    </button>
+            : [...publishedIssues].reverse().map((rec, i) => {
+              const link = parentLink(rec.pubId);
+              return (
+                <div key={rec.issue} className="parent-link-row">
+                  <strong>
+                    제{rec.issue}호{rec.date ? ` · ${rec.date}` : ''}{i === 0 ? ' (최신)' : ''}
+                    {rec.publicHidden ? ' · 공개 중단' : ''}
+                  </strong>
+                  {link && !rec.publicHidden ? (
+                    <>
+                      <p className="link-box">{link}</p>
+                      <div className="row wrap">
+                        <button className="primary"
+                          onClick={() => copyText(link, `제${rec.issue}호 학부모용 링크`)}>
+                          제{rec.issue}호 링크 복사
+                        </button>
+                        <button onClick={() => window.open(link, '_blank', 'noopener,noreferrer')}>
+                          학부모 화면 미리보기
+                        </button>
+                        {i === 0 && (
+                          <button onClick={() => copyText(parentNoticeText(room, rec), '가정통신문 안내 문구')}>
+                            가정통신문 문구 복사
+                          </button>
+                        )}
+                      </div>
+                      {i === 0 && <p className="notice-preview">{parentNoticeText(room, rec)}</p>}
+                    </>
+                  ) : rec.publicHidden && isPubId(rec.pubId) ? (
+                    <div className="row wrap">
+                      <span className="hint">공개가 중단된 호예요. 같은 링크로 다시 공개할 수 있어요.</span>
+                      <button disabled={busy} onClick={() => togglePublicVisibility(rec)}>다시 공개</button>
+                    </div>
+                  ) : (
+                    <div className="row wrap">
+                      <span className="hint">아직 공개 링크가 없어요. 지금 승인된 기사 기준으로 링크를 만들 수 있어요.</span>
+                      <button disabled={busy} onClick={() => createPublicLink(rec)}>공개 링크 만들기</button>
+                    </div>
                   )}
                 </div>
-                {i === 0 && <p className="notice-preview">{parentNoticeText(room, rec)}</p>}
-              </div>
-            ))}
+              );
+            })}
           <p className="hint">
             선생님 편집실은 구글 로그인으로만 열리니, 따로 교사용 링크는 없어요.
           </p>
@@ -2450,7 +2797,7 @@ function Preview({ room, authUser, showToast, onRoomChange, initialIncludePendin
   const publishNext = async () => {
     setPublishBusy(true);
     try {
-      const result = await publishIssue(room, articles, showToast);
+      const result = await publishIssue(room, articles, authUser.uid, showToast);
       if (!result) return;
       onRoomChange(result.data);
       setIncludePending(false);
@@ -2490,6 +2837,7 @@ function Preview({ room, authUser, showToast, onRoomChange, initialIncludePendin
             : showPending
               ? '검토 중 기사는 배지와 흐림으로 구분해요. 인쇄·PDF와 학생용 신문 보기에는 승인 기사만 나가요.'
               : `승인된 기사만 보여요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장'을 고르면 돼요.`}
+          {' '}인쇄 옵션: 배경 그래픽 켜기 / 여백 최소
         </span>
       </div>
       {isOwner && lastPublished && (
@@ -2505,83 +2853,74 @@ function Preview({ room, authUser, showToast, onRoomChange, initialIncludePendin
   );
 }
 
-/* 학부모용 발행신문 링크(?view=코드&issue=호수): 코드 입력 없이 발행한 호의
-   승인 기사 지면만 읽기 전용으로 본다. 만드는 중인 호는 링크로 열리지 않고,
-   호수를 안 적으면 가장 최근 발행호를 보여 준다. */
-function PublicView({ code, issue: issueParam = '' }) {
+/* 학부모용 발행신문 링크(?view=pubId): 로그인 없이 publicIssues 공개 문서만
+   읽기 전용으로 본다. rooms 컬렉션은 절대 조회하지 않으며, 구형(?view=코드)·없는
+   ID·공개 중단된 링크는 모두 같은 안내 화면으로 통일한다. */
+function PublicView({ pubId = '' }) {
   const [state, setState] = useState({
-    loading: true, room: null, issue: '', date: '', articles: [], error: '', notice: '',
-    record: null,
+    loading: Boolean(pubId), pubDoc: null, articles: [], error: '',
   });
   useEffect(() => {
+    if (!pubId) {
+      setState({ loading: false, pubDoc: null, articles: [], error: PUBLIC_LINK_NOTICE });
+      return;
+    }
     let alive = true;
     (async () => {
       try {
-        await ensureAnonymousAuth();
-        const snap = await getDoc(doc(db, 'rooms', code));
-        if (!snap.exists()) throw new Error('그 코드의 신문이 없어요. 링크를 다시 확인해 주세요.');
-        const room = { code, ...snap.data() };
-        const published = publishedOf(room);
-        if (published.length === 0) {
-          throw new Error('아직 발행된 신문이 없어요. 선생님이 첫 호를 발행하면 이 링크로 볼 수 있어요.');
+        const snap = await getDoc(doc(db, 'publicIssues', pubId));
+        if (!snap.exists()) {
+          if (alive) setState({ loading: false, pubDoc: null, articles: [], error: PUBLIC_LINK_NOTICE });
+          return;
         }
-        const latest = published[published.length - 1];
-        const target = published.find((r) => r.issue === String(issueParam)) || latest;
-        const notice = issueParam && target.issue !== String(issueParam)
-          ? `제${issueParam}호는 아직 발행되지 않았어요. 가장 최근 발행호인 제${latest.issue}호를 보여 드려요.`
-          : '';
-        const col = collection(db, 'rooms', code, 'articles');
-        // 발행호 기사는 issue 필드로 찾는다. issue 없는 옛 기사는 첫 발행 때
-        // 현재 호로 귀속되므로, 첫 호만 옛 기사까지 함께 읽어 거른다.
-        const q = query(col, where('issue', '==', target.issue),
-          where('status', '==', 'approved'));
-        const asnap = await getDocs(q);
-        let articles = asnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        if (articles.length === 0 && target.issue === published[0].issue) {
-          const legacy = await getDocs(query(col, where('status', '==', 'approved')));
-          articles = legacy.docs.map((d) => ({ id: d.id, ...d.data() }))
-            .filter((a) => issueOf(a, { issue: target.issue }) === target.issue);
+        const pubDoc = snap.data();
+        if (pubDoc.ready !== true) {
+          if (alive) {
+            setState({
+              loading: false, pubDoc: null, articles: [],
+              error: '신문을 준비하는 중이에요. 잠시 뒤 새로고침해 주세요.',
+            });
+          }
+          return;
         }
-        articles.sort(byOrder);
+        const asnap = await getDocs(collection(db, 'publicIssues', pubId, 'articles'));
+        const articles = asnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder);
         if (alive) {
-          setState({
-            loading: false, room, issue: target.issue, date: target.date,
-            articles, error: '', notice, record: target,
-          });
+          setState({ loading: false, pubDoc, articles, error: '' });
         }
       } catch (e) {
-        if (alive) setState({
-          loading: false, room: null, issue: '', date: '', articles: [], notice: '',
-          record: null,
-          error: e?.code ? studentError(e, '신문을 볼 수 없었어요.') : e.message,
-        });
+        const msg = e?.code === 'permission-denied' || e?.code === 'not-found'
+          ? PUBLIC_LINK_NOTICE
+          : studentError(e, '신문을 볼 수 없었어요.');
+        if (alive) setState({ loading: false, pubDoc: null, articles: [], error: msg });
       }
     })();
     return () => { alive = false; };
-  }, [code, issueParam]);
+  }, [pubId]);
 
   if (state.loading) return <main className="card narrow"><p>신문을 불러오는 중이에요…</p></main>;
-  if (state.error || !state.room) {
+  if (state.error || !state.pubDoc) {
     return (
       <main className="card narrow">
         <h2>신문을 열 수 없어요</h2>
-        <p>{state.error || '신문을 찾을 수 없어요.'}</p>
+        <p>{state.error || PUBLIC_LINK_NOTICE}</p>
       </main>
     );
   }
-  const size = sizeOf(state.record?.size || state.room.size);
+  const pub = state.pubDoc;
+  const size = sizeOf(pub.size);
   return (
     <main>
       <div className="row no-print preview-tools">
         <span className="hint">
-          {state.record?.name || state.room.name} 제{state.issue}호 발행신문이에요. 승인된 기사만 보여 줘요.
-          {state.notice ? ` ${state.notice}` : ''}
+          {pub.name || '우리반 신문'} 제{pub.issue}호 발행신문이에요. 승인된 기사만 보여 줘요.
+          {' '}인쇄 옵션: 배경 그래픽 켜기 / 여백 최소
         </span>
         <button className="primary" onClick={() => window.print()}>인쇄 · PDF 저장</button>
       </div>
       <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
-      <Sheet room={state.room} issue={state.issue} date={state.date} size={size}
-        snapshot={state.record} articles={state.articles} />
+      <Sheet room={pub} issue={String(pub.issue)} date={pub.date || ''} size={size}
+        snapshot={pub} articles={state.articles} />
     </main>
   );
 }

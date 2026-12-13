@@ -56,7 +56,9 @@ body {
   background: var(--pencil); color: var(--ink); border-color: var(--ink);
   transform: rotate(-1.2deg); box-shadow: 3px 3px 0 rgba(0, 0, 0, .35);
 }
-.topbar nav button:disabled { opacity: .62; } /* 비활성 메뉴도 읽을 수 있게 */
+.topbar nav button:disabled {
+  opacity: .8; color: rgba(255, 253, 240, .82); border-color: rgba(255, 253, 240, .28);
+} /* 비활성 메뉴도 칠판 위에서 충분한 대비로 읽을 수 있게 */
 .room-chip {
   margin-left: auto; background: var(--pencil); color: var(--ink);
   font-family: var(--display); font-size: 17px; font-weight: 700;
@@ -529,8 +531,11 @@ input[type="file"] { font-size: 15px; padding: 10px; }
   .article-head { gap: 8px; }
 }
 
+.code-field-label {
+  display: block; font-weight: 700; font-size: 15px; margin-top: 10px;
+}
 /* 밝은 배경: 검은 테두리 + 노란 그림자로 대비 확보 (WCAG 1.4.11) */
-:focus-visible {
+:focus-visible, button:focus-visible {
   outline: 3px solid var(--ink); outline-offset: 2px;
   box-shadow: 0 0 0 6px var(--pencil);
 }
@@ -654,7 +659,10 @@ input[type="checkbox"] { width: 24px; height: 24px; flex: 0 0 auto; accent-color
   .archive-sheets .issue-sheets:not(:last-child) .sheet:last-child {
     break-after: page; page-break-after: always;
   }
-  .lead-article, .general-article, .shorts-grid article { break-inside: avoid; }
+  /* 긴 기사(특히 A4)는 다음 면으로 자연스럽게 이어지게 하고, 사진·인용구·짧은 소식·제목만 쪼개짐 방지 */
+  .lead-article, .general-article { break-inside: auto; }
+  .shorts-grid article, .article-photo, .pull-quote { break-inside: avoid; }
+  .lead-article h2, .general-article h3 { break-after: avoid; page-break-after: avoid; }
 }
 
 /* ============================================================

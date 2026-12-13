@@ -39,11 +39,17 @@ rules_version = '2';
 // - 옛 문서에 남은 teacherProof 필드는 주인 쓰기에서 함께 지워야 한다
 //   (앱이 deleteField로 지운다). 필드가 남아 있는 쓰기는 거부되므로
 //   해시가 학생 화면에 다시 전달되는 일이 없다.
-// - 한계: 방 코드는 2~9 숫자 8자리(16,777,216가지)지만 방 문서 get이 열려 있어
-//   대입으로 찾을 수 있고, 코드를 알면 명단과 승인 기사를 읽을 수 있다.
-//   학생 이름만으로 본인 확인은 안 되고, 제출 시도에 횟수 제한이
-//   없다(익명 계정은 얼마든지 만들 수 있다).
+// - 학부모 공개본 분리: 발행 시 무작위 20자 pubId로 publicIssues/{pubId}와
+//   하위 articles에 승인 기사 스냅샷만 복사한다(방 코드·학생 명단·uid 제외).
+//   학부모 링크(?view=pubId)는 로그인 없이 ready=true인 공개 문서만 읽는다.
+//   ready=false(분할 발행 중간 상태) 동안에는 주인 외 읽기를 차단한다.
+// - 한계: rooms/{code} get과 승인 기사 읽기는 signedIn()(익명 로그인 포함)으로
+//   제한하지만, 익명 로그인은 누구나 만들 수 있어 코드 대입을 막는 효과는 작다.
+//   방 코드는 2~9 숫자 8자리(16,777,216가지)지만 코드를 알면 명단과 승인 기사를
+//   읽을 수 있고, 학생 이름만으로 본인 확인은 안 되며 제출 횟수 제한이 없다.
 //   우리 학급 전용이라는 전제의 설계다.
+//   구형 ?view=코드 링크는 앱에서 차단하지만 이미 보낸 코드 자체는 학생 입장에
+//   계속 쓰일 수 있으므로 필요 시 새 방을 만들어 전환한다.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -59,6 +65,56 @@ service cloud.firestore {
     }
     function isOwner(code) {
       return signedIn() && roomData(code).get('ownerUid', '') == request.auth.uid;
+    }
+    function publicIssueData(pubId) {
+      return get(/databases/$(database)/documents/publicIssues/$(pubId)).data;
+    }
+    function isPublicOwner(pubId) {
+      return signedIn() && publicIssueData(pubId).get('ownerUid', '') == request.auth.uid;
+    }
+    function publicReady(pubId) {
+      return publicIssueData(pubId).get('ready', false) == true;
+    }
+    function validPublicIssue(d) {
+      return d.keys().hasOnly([
+          'ownerUid', 'issue', 'date', 'name', 'size',
+          'sheetStyle', 'colorMode', 'language',
+          'publisher', 'editorName', 'editorNote', 'ready', 'updatedAt'
+        ])
+        && d.keys().hasAll(['ownerUid', 'issue', 'name', 'ready'])
+        && d.ownerUid is string && d.ownerUid == request.auth.uid
+        && issueOk(d.issue)
+        && d.get('date', '2026-01-01') is string
+        && d.get('date', '2026-01-01').matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && d.name is string && d.name.size() > 0 && d.name.size() <= 40
+        && d.get('size', 'A3') in ['A2', 'A3', 'A4']
+        && d.get('sheetStyle', 'classic') in ['classic', 'modern', 'times']
+        && d.get('colorMode', 'color') in ['color', 'mono']
+        && d.get('language', 'ko') in ['ko', 'en']
+        && d.get('publisher', '') is string && d.get('publisher', '').size() <= 60
+        && d.get('editorName', '') is string && d.get('editorName', '').size() <= 40
+        && d.get('editorNote', '') is string && d.get('editorNote', '').size() <= 1000
+        && d.ready is bool
+        && (!('updatedAt' in d) || d.updatedAt is timestamp);
+    }
+    function validPublicArticle(d) {
+      return d.keys().hasOnly([
+          'type', 'title', 'subtitle', 'body', 'useQuote', 'quote',
+          'photo', 'photoCaption', 'photoSize', 'author', 'order'
+        ])
+        && d.keys().hasAll(['type', 'title', 'body', 'author', 'order'])
+        && d.type is string && d.type.size() <= 20
+        && d.title is string && d.title.size() > 0 && d.title.size() <= 200
+        && d.get('subtitle', '') is string && d.get('subtitle', '').size() <= 200
+        && d.body is string && d.body.size() <= 10000
+        && d.get('useQuote', false) is bool
+        && d.get('quote', '') is string && d.get('quote', '').size() <= 120
+        && photoOk(d)
+        && d.get('photoCaption', '') is string && d.get('photoCaption', '').size() <= 200
+        && (!('photoSize' in d)
+          || (d.photoSize is number && d.photoSize >= 40 && d.photoSize <= 100))
+        && d.author is string && d.author.size() > 0 && d.author.size() <= 50
+        && d.order is int && d.order >= 0;
     }
     function photoOk(d) {
       return d.get('photo', '') is string
@@ -99,6 +155,7 @@ service cloud.firestore {
         && d.issue is string
         && d.issue == string(roomData(code).get('issue', '1'))
         && d.order is int
+        && d.order >= 0
         && d.order <= request.time.toMillis() + 60000
         && d.createdAt == request.time;
     }
@@ -122,6 +179,7 @@ service cloud.firestore {
         && (!('type' in d) || (d.type is string && d.type.size() <= 20))
         && (!('author' in d) || (d.author is string && d.author.size() <= 50))
         && (!('uid' in d) || (d.uid is string && d.uid.size() <= 128))
+        && (!('order' in d) || (d.order is number && d.order >= 0))
         && (!('rejectReason' in d)
           || (d.rejectReason is string && d.rejectReason.size() <= 300));
     }
@@ -156,8 +214,8 @@ service cloud.firestore {
     // 학급신문 방. 문서 ID가 곧 참여 코드다(새 방 8자리, 옛 6자리 방은
     // 학생 입장만 가능하고 ownerUid가 없으면 교사 관리는 할 수 없다).
     match /rooms/{code} {
-      // 코드로 방을 찾는 용도. 명단도 함께 읽힌다(위 한계 참고).
-      allow get: if true;
+      // 코드로 방을 찾는 용도. 익명/구글 로그인 완료 후에만 읽는다(위 한계 참고).
+      allow get: if signedIn();
       // 내 방 목록: ownerUid가 내 uid인 방만 목록으로 조회할 수 있다.
       // 앱 쿼리는 where('ownerUid','==',내 uid)여야 한다.
       allow list: if signedIn() && resource.data.get('ownerUid', '') == request.auth.uid;
@@ -192,29 +250,67 @@ service cloud.firestore {
       }
 
       match /articles/{articleId} {
-        // 승인 기사만 공개. 검토 중·반려는 방 주인과 제출한 본인(uid 일치)만
-        // 읽는다. 본인 목록 쿼리는 where('uid','==',내 uid)여야 한다.
-        allow get, list: if resource.data.get('status', '') == 'approved'
+        // 승인 기사는 로그인 후(익명/구글) 읽기 허용. 검토 중·반려는 방 주인과
+        // 제출한 본인(uid 일치)만 읽는다. 본인 목록 쿼리는 where('uid','==',내 uid)여야 한다.
+        allow get, list: if (signedIn() && resource.data.get('status', '') == 'approved')
           || isOwner(code)
           || (signedIn()
             && resource.data.get('uid', '') != ''
             && resource.data.get('uid', '') == request.auth.uid);
-        // 학생 제출: 익명 로그인 후, 방이 열려 있고 기사 접수가 마감되지
-        // 않았을 때, 검토 중 상태로만, 현재 호수로만, 명단에 있는 이름으로만
-        // (명단이 비어 있거나 형태가 깨졌으면 이름 직접 입력 허용)
-        allow create: if signedIn()
-          && roomData(code).get('status', 'open') == 'open'
-          && roomData(code).get('acceptingArticles', true) == true
-          && request.resource.data.status == 'pending'
-          && validSubmission(code, request.resource.data)
-          && (
-            !(roomData(code).get('students', []) is list)
-            || roomData(code).get('students', []).size() == 0
-            || request.resource.data.author in roomData(code).get('students', [])
+        // 학생 제출 또는 교사의 '현재 호로 복사'
+        allow create: if (
+            signedIn()
+            && roomData(code).get('status', 'open') == 'open'
+            && roomData(code).get('acceptingArticles', true) == true
+            && request.resource.data.status == 'pending'
+            && validSubmission(code, request.resource.data)
+            && (
+              !(roomData(code).get('students', []) is list)
+              || roomData(code).get('students', []).size() == 0
+              || request.resource.data.author in roomData(code).get('students', [])
+            )
+          )
+          || (
+            isOwner(code)
+            && request.resource.data.status == 'pending'
+            && validArticleUpdate(request.resource.data)
           );
         allow update: if isOwner(code)
           && validArticleUpdate(request.resource.data);
         allow delete: if isOwner(code);
+      }
+    }
+
+    // 학부모용 발행신문 공개 컬렉션. 방 코드·학생 명단·학생 uid는 저장하지 않는다.
+    // 최상위 list는 차단하고, 20자 무작위 pubId 단건 get과 해당 호 articles list만 허용한다.
+    // 분할 발행 중(ready=false)에는 주인 외 읽기를 차단한다.
+    match /publicIssues/{pubId} {
+      allow get: if pubId.size() == 20
+        && (resource.data.get('ready', false) == true
+          || (signedIn() && resource.data.get('ownerUid', '') == request.auth.uid));
+      allow list: if false;
+      allow create: if pubId.size() == 20
+        && googleSignedIn()
+        && validPublicIssue(request.resource.data);
+      allow update: if pubId.size() == 20
+        && googleSignedIn()
+        && resource.data.get('ownerUid', '') == request.auth.uid
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && validPublicIssue(request.resource.data);
+      allow delete: if pubId.size() == 20
+        && googleSignedIn()
+        && resource.data.get('ownerUid', '') == request.auth.uid;
+
+      match /articles/{articleId} {
+        allow get, list: if pubId.size() == 20
+          && (publicReady(pubId) || isPublicOwner(pubId));
+        allow create, update: if pubId.size() == 20
+          && googleSignedIn()
+          && isPublicOwner(pubId)
+          && validPublicArticle(request.resource.data);
+        allow delete: if pubId.size() == 20
+          && googleSignedIn()
+          && isPublicOwner(pubId);
       }
     }
 

@@ -1,35 +1,52 @@
 import React, { useEffect, useState } from 'react';
-import { textOf, byOrder, roomLink, copyText } from './util.js';
+import { textOf, byOrder, publicLink, isPubId, copyText } from './util.js';
 
 // 학부모용 발행신문 링크와 신문 목록(편집실 첫 메뉴) 화면.
 // App.jsx에서 목록 화면만 분리한 파일이다.
 
-// 학부모용 발행신문 링크(?view=코드&issue=호수): 발행한 호만 열린다.
-export const parentLink = (code, issue) => roomLink('view', code, issue);
+// 학부모용 발행신문 링크(?view=pubId): 무작위 공개 ID만 쓰며 방 코드를 노출하지 않는다.
+export const parentLink = (pubId) => publicLink(pubId);
 // 가정통신문에 붙여넣을 학부모 안내 문구.
 export const parentNoticeText = (room, rec) => {
-  const link = parentLink(room.code, rec.issue);
+  const link = parentLink(rec?.pubId);
   return `[${rec.name || room.name} 제${rec.issue}호 발행 안내]\n`
     + `학부모님, 우리 반 신문 제${rec.issue}호가 발행됐어요. `
-    + `아래 링크를 누르면 코드 입력 없이 신문을 보실 수 있어요.\n${link}`;
+    + `아래 링크를 누르면 코드 입력 없이 신문을 보실 수 있어요.\n${link}\n`
+    + '이전 링크는 더 이상 열리지 않으니 새 링크로 다시 들어와 주세요.';
 };
 // 발행 직후 학부모 링크 복사 패널(발행한 화면에 그대로 띄운다).
 export function PublishedLinkBox({ room, record, showToast, onClose }) {
+  const link = parentLink(record?.pubId);
   return (
     <div className="published-link-box no-print" role="status">
       <strong>제{record.issue}호 발행 완료</strong>
-      <p className="hint">학부모용 발행신문 링크예요. 코드 입력 없이 이 호만 열려요.</p>
-      <p className="link-box">{parentLink(room.code, record.issue)}</p>
-      <div className="row wrap">
-        <button className="primary"
-          onClick={() => copyText(parentLink(room.code, record.issue), `제${record.issue}호 학부모용 링크`, showToast)}>
-          학부모용 링크 복사
-        </button>
-        <button onClick={() => copyText(parentNoticeText(room, record), '가정통신문 안내 문구', showToast)}>
-          가정통신문 문구 복사
-        </button>
-        <button onClick={onClose}>닫기</button>
-      </div>
+      <p className="hint">
+        학부모용 발행신문 링크예요. 코드 입력 없이 이 호만 열려요.
+        이전 링크는 더 이상 열리지 않으니 새 링크로 다시 보내 주세요.
+      </p>
+      {link ? (
+        <>
+          <p className="link-box">{link}</p>
+          <div className="row wrap">
+            <button className="primary"
+              onClick={() => copyText(link, `제${record.issue}호 학부모용 링크`, showToast)}>
+              학부모용 링크 복사
+            </button>
+            <button onClick={() => copyText(parentNoticeText(room, record), '가정통신문 안내 문구', showToast)}>
+              가정통신문 문구 복사
+            </button>
+            <button onClick={() => window.open(link, '_blank', 'noopener,noreferrer')}>
+              학부모 화면 미리보기
+            </button>
+            <button onClick={onClose}>닫기</button>
+          </div>
+        </>
+      ) : (
+        <div className="row wrap">
+          <p className="hint">공개 링크가 아직 만들어지지 않았어요. 신문 목록에서 '공개 링크 만들기'를 눌러 주세요.</p>
+          <button onClick={onClose}>닫기</button>
+        </div>
+      )}
     </div>
   );
 }
@@ -73,6 +90,7 @@ export default function PaperList({
   countsApproved, lastPublished, showToast, setLastPublished,
   publishNext, openIssueEdit, goPreview, openSettings,
   deletePublishedIssue, setArchive, includeCurrent, setIncludeCurrent,
+  republishPublicIssue, togglePublicVisibility, createPublicLink,
 }) {
   const [paperPrefs, setPaperPrefs] = useState(loadPaperListPrefs);
   const [paperSearch, setPaperSearch] = useState('');
@@ -219,6 +237,9 @@ export default function PaperList({
                   <span className={`badge ${card.current ? 'pending' : 'approved'}`}>
                     {card.current ? '발행 중' : '발행 완료'}
                   </span>
+                  {!card.current && card.publicHidden && (
+                    <span className="badge rejected">공개 중단</span>
+                  )}
                   {editingThis && isPastEdit && <span className="hint">편집 중</span>}
                 </div>
                 <p className="paper-card-meta">
@@ -241,15 +262,34 @@ export default function PaperList({
                     </>
                   ) : (
                     <>
-                      <button onClick={() => window.open(
-                        parentLink(room.code, card.issue), '_blank', 'noopener,noreferrer')}>
-                        인터넷 신문 보기
-                      </button>
-                      <button onClick={() => copyText(
-                        parentLink(room.code, card.issue),
-                        `제${card.issue}호 학부모용 링크`, showToast)}>
-                        링크 복사
-                      </button>
+                      {isPubId(card.pubId) && !card.publicHidden ? (
+                        <>
+                          <button onClick={() => window.open(
+                            parentLink(card.pubId), '_blank', 'noopener,noreferrer')}>
+                            인터넷 신문 보기
+                          </button>
+                          <button onClick={() => copyText(
+                            parentLink(card.pubId),
+                            `제${card.issue}호 학부모용 링크`, showToast)}>
+                            링크 복사
+                          </button>
+                          <button disabled={busy} onClick={() => republishPublicIssue(card)}>
+                            공개본 다시 만들기
+                          </button>
+                          <button disabled={busy} onClick={() => togglePublicVisibility(card)}>
+                            공개 중단
+                          </button>
+                        </>
+                      ) : isPubId(card.pubId) && card.publicHidden ? (
+                        <button className="primary" disabled={busy}
+                          onClick={() => togglePublicVisibility(card)}>
+                          다시 공개
+                        </button>
+                      ) : (
+                        <button disabled={busy} onClick={() => createPublicLink(card)}>
+                          공개 링크 만들기
+                        </button>
+                      )}
                       <button onClick={() => setArchive(String(card.issue))}>지면 · PDF</button>
                       <button className="danger" disabled={busy}
                         onClick={() => deletePublishedIssue(card)}>
