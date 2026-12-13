@@ -1063,3 +1063,199 @@ button.big { white-space: normal; line-height: 1.3; overflow-wrap: break-word; }
 @media (max-width: 640px) {
   .preview-tools .publish-preview-btn { flex: 1 1 100%; white-space: normal; }
 }
+
+/* ============================================================
+   신문 목록: 칠판에 붙인 발행호 1면 카드
+   ============================================================ */
+.papers-page { min-width: 0; }
+.papers-card { margin-left: 0; margin-right: 0; }
+.papers-head {
+  display: flex; flex-wrap: wrap; gap: 14px 22px;
+  align-items: end; justify-content: space-between;
+}
+.papers-head h2 { margin-bottom: 4px; }
+.papers-head .hint { margin: 0; }
+.papers-tools {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: end;
+  flex: 1 1 520px; justify-content: flex-end;
+}
+.papers-tools label { margin: 0; font-size: 13.5px; }
+.papers-tools select { width: auto; margin-top: 4px; padding: 9px 10px; }
+.papers-search { flex: 1 1 190px; max-width: 280px; }
+.papers-search input { margin-top: 4px; padding: 9px 11px; }
+.papers-segmented { flex: 0 0 auto; }
+.papers-segmented button {
+  flex: 0 0 auto; padding: 10px 13px; font-size: 14.5px; white-space: nowrap;
+}
+.papers-publish {
+  margin-top: 18px; padding: 16px;
+  border: 2.5px dashed var(--stamp); border-radius: 6px; background: #fdf6ee;
+}
+.papers-publish .publish-btn {
+  background: var(--stamp); color: #fff; border-color: var(--stamp);
+  box-shadow: 3px 3px 0 rgba(0, 0, 0, .35);
+  font-family: var(--display); font-weight: 700; font-size: 21px;
+  padding: 11px 22px;
+}
+.papers-publish .hint { margin: 10px 0 0; }
+.papers-empty {
+  display: grid; justify-items: center; gap: 8px;
+  padding: 34px 12px; text-align: center;
+}
+.paper-grid {
+  display: grid; gap: 20px; margin-top: 22px;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  align-items: start;
+}
+.paper-grid.thumb-large {
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+}
+.paper-card {
+  min-width: 0; cursor: pointer;
+  background: #f7f2df; border: 1.5px solid #d8cfae; border-radius: 3px;
+  box-shadow: 5px 6px 0 rgba(0, 0, 0, .22);
+  padding: 12px;
+}
+.paper-card.current {
+  grid-column: span 2;
+  background: #fff6d8; border: 2.5px solid var(--stamp);
+  box-shadow: 7px 8px 0 rgba(0, 0, 0, .28);
+}
+.paper-thumb-button {
+  display: block; width: 100%; padding: 0; border: none;
+  background: transparent; box-shadow: none; text-align: left;
+}
+.paper-thumb-button:hover:not(:disabled) { transform: none; box-shadow: none; }
+.paper-thumb-button:focus-visible {
+  outline: 3px solid var(--pencil); outline-offset: 3px;
+}
+.paper-thumb {
+  position: relative; display: flex; flex-direction: column; gap: 5px;
+  min-height: 300px; padding: 16px 16px 14px; overflow: hidden;
+  background: #fff; color: #141414; font-family: var(--serif);
+  border: 1px solid #cfcfcf;
+  box-shadow: inset 0 0 0 1px #fff, 2px 3px 0 rgba(0, 0, 0, .18);
+}
+.thumb-large .paper-thumb { min-height: 400px; }
+.paper-card.current .paper-thumb { min-height: 360px; }
+.thumb-large .paper-card.current .paper-thumb { min-height: 470px; }
+.paper-thumb.mono { filter: grayscale(1); }
+.paper-thumb-meta {
+  display: flex; justify-content: space-between; gap: 10px;
+  border-top: 4px solid #141414; padding-top: 6px;
+  font-family: var(--body); font-size: 11.5px; color: #333;
+}
+.paper-thumb-name {
+  text-align: center; font-size: 34px; font-weight: 900; line-height: 1.15;
+  letter-spacing: 3px; overflow-wrap: break-word;
+}
+.paper-card.current .paper-thumb-name { font-size: 44px; }
+.paper-thumb.style-modern { font-family: var(--body); }
+.paper-thumb.style-modern .paper-thumb-name,
+.paper-thumb.style-modern .paper-thumb-title {
+  font-family: var(--body); letter-spacing: -1px;
+}
+.paper-thumb.style-times .paper-thumb-name {
+  font-family: "UnifrakturMaguntia", var(--serif); font-weight: 400; letter-spacing: 1px;
+}
+.paper-thumb-rule {
+  border-top: 1.5px solid #141414; border-bottom: 4px double #141414;
+  height: 6px; margin: 2px 0 8px;
+}
+.paper-thumb-kicker {
+  align-self: flex-start; font-family: var(--body); font-size: 11px; font-weight: 700;
+  color: #fff; background: var(--stamp); padding: 2px 8px; letter-spacing: 1.5px;
+}
+.paper-thumb-title {
+  font-size: 24px; font-weight: 900; line-height: 1.28; overflow-wrap: break-word;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.paper-card.current .paper-thumb-title { font-size: 32px; }
+.paper-thumb-subtitle {
+  font-size: 14px; color: #333; line-height: 1.45;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.paper-thumb-byline { font-family: var(--body); font-size: 11.5px; color: #555; }
+.paper-thumb-photo {
+  width: 100%; height: 118px; object-fit: cover; display: block; margin-top: 4px;
+}
+.thumb-large .paper-thumb-photo { height: 170px; }
+.paper-card.current .paper-thumb-photo { height: 190px; }
+.paper-thumb-excerpt {
+  font-size: 13.5px; line-height: 1.65; color: #222; text-align: justify;
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+}
+.paper-thumb-headlines {
+  display: grid; gap: 4px; margin-top: auto; padding-top: 9px;
+  border-top: 1px solid #bbb; font-size: 13px; font-weight: 700; line-height: 1.35;
+}
+.paper-thumb-headlines span {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.paper-thumb-empty {
+  margin: auto 0; text-align: center; color: #666;
+  font-family: var(--body); font-size: 14px; line-height: 1.6; padding: 24px 8px;
+}
+.paper-badge {
+  position: absolute; top: 52px; right: 12px;
+  font-family: var(--display); font-weight: 700; font-size: 17px; line-height: 1;
+  padding: 5px 12px 7px; border-radius: 4px; background: rgba(255, 255, 255, .82);
+  transform: rotate(4deg); pointer-events: none;
+}
+.paper-badge.current { border: 2.5px solid var(--pen-blue); color: var(--pen-blue); }
+.paper-badge.published { border: 2.5px solid var(--stamp); color: var(--stamp); }
+.paper-card-body { padding: 13px 2px 2px; }
+.paper-card-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+}
+.paper-card-head strong {
+  font-family: var(--display); font-weight: 700; font-size: 27px; line-height: 1;
+}
+.paper-card-meta { margin: 7px 0 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.paper-card-actions { margin: 12px 0 0; }
+.paper-card-actions button { padding: 7px 13px; font-size: 14.5px; white-space: nowrap; }
+.papers-all-pdf {
+  margin-top: 26px; padding-top: 18px; border-top: 2px dashed #c3d4c6;
+}
+.papers-all-pdf .hint { margin: 10px 0 0; }
+
+/* 목록 보기: 썸네일을 왼쪽에 작게 두고 한 줄에 한 호씩 */
+.paper-grid.layout-list { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.layout-list .paper-card {
+  display: grid; grid-template-columns: 210px minmax(0, 1fr);
+  gap: 16px; align-items: stretch;
+}
+.layout-list .paper-card.current { grid-column: auto; grid-template-columns: 300px minmax(0, 1fr); }
+.layout-list.thumb-large .paper-card { grid-template-columns: 300px minmax(0, 1fr); }
+.layout-list.thumb-large .paper-card.current { grid-template-columns: 400px minmax(0, 1fr); }
+.layout-list .paper-thumb { min-height: 250px; padding: 12px; }
+.layout-list.thumb-large .paper-thumb { min-height: 340px; }
+.layout-list .paper-thumb-name { font-size: 24px; letter-spacing: 1px; }
+.layout-list .paper-card.current .paper-thumb-name { font-size: 32px; }
+.layout-list .paper-thumb-title { font-size: 19px; }
+.layout-list .paper-card.current .paper-thumb-title { font-size: 25px; }
+.layout-list .paper-thumb-photo { height: 82px; }
+.layout-list.thumb-large .paper-thumb-photo { height: 130px; }
+.layout-list .paper-card-body {
+  display: flex; flex-direction: column; justify-content: center; padding: 4px 2px;
+}
+@media (max-width: 760px) {
+  .papers-tools { justify-content: flex-start; }
+  .papers-search { max-width: none; flex-basis: 100%; }
+  .paper-grid, .paper-grid.thumb-large {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .paper-card.current { grid-column: auto; }
+  .layout-list .paper-card,
+  .layout-list .paper-card.current,
+  .layout-list.thumb-large .paper-card,
+  .layout-list.thumb-large .paper-card.current {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .paper-thumb, .thumb-large .paper-thumb,
+  .paper-card.current .paper-thumb,
+  .thumb-large .paper-card.current .paper-thumb { min-height: 300px; }
+  .paper-card.current .paper-thumb-name { font-size: 36px; }
+  .paper-card.current .paper-thumb-title { font-size: 27px; }
+  .papers-publish .publish-btn { width: 100%; white-space: normal; }
+}
