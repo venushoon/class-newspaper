@@ -5,16 +5,19 @@ rules_version = '2';
 // ⚠️ 적용 방법: Firebase 콘솔 → 학급신문 프로젝트 → Firestore Database
 //    → 규칙 탭에 이 내용을 붙여 넣고 게시한다.
 //
-// 보안 방식 (학급용 간이 인증)
-// - 방 코드(6자리)를 아는 사람만 방에 들어온다. 방 목록 조회(list)는 차단해
-//   코드를 모르면 방을 찾을 수 없다.
-// - 학생은 기사 제출(create, 상태 pending)만 할 수 있다.
+// 보안 방식 (학급용 간이 인증) — 한계를 정확히 적는다
+// - 방 코드는 2~9 숫자 6자리(262,144가지)이고 방 문서 get이 열려 있어,
+//   코드를 하나씩 넣어 보는 대입으로 방을 찾을 수 있다. list 차단만으로는 막지 못한다.
+// - 코드를 알면 학생 명단과 모든 기사(검토 중·반려 포함)를 읽을 수 있다.
+//   기사 get/list가 열려 있기 때문이다.
+// - 학생은 기사 제출(create, 상태 pending)만 할 수 있다. 이름만으로 본인 확인은 안 된다.
 // - 선생님 수정·삭제는 비밀번호 해시(teacherProof)를 실어 보낸 쓰기만 허용한다.
 //   해시 원본은 읽기 차단된 rooms/{code}/private/teacher 에만 있고,
-//   규칙이 그 값과 대조한다. 앱은 쓰기 직후 증명 필드를 지운다
-//   (증명 제거만 하는 업데이트는 따로 허용).
-// - 한계: 방 코드를 아는 사람은 승인된 기사와 명단을 읽을 수 있다.
-//   우리 학급 전용이라는 전제의 간이 보안이다.
+//   규칙이 그 값과 대조한다. 앱은 쓰기 직후 증명 필드를 지우지만,
+//   지우기 전까지 구독 중인 클라이언트에 증명 값이 전달될 수 있다.
+//   증명을 본 사람은 그 방의 모든 쓰기·삭제가 가능하다.
+// - 우리 학급 전용이라는 전제의 간이 보안이다. 근본 해결은 정식 인증
+//   (예: Firebase Anonymous Auth + ownerUid 비교)으로의 전환이다.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -53,8 +56,10 @@ service cloud.firestore {
       allow delete: if resource.data.get('teacherProof', '') == teacherHashOf(code);
 
       // 선생님 비밀번호 해시. 아무도 읽을 수 없고, 방 생성 직후 한 번만 쓸 수 있다.
+      // existsAfter: 방 문서와 이 문서를 한 배치(writeBatch)로 만들 수 있게 한다.
+      // (앱은 이 규칙 게시 전에도 순차 쓰기로 대체 동작한다.)
       match /private/teacher {
-        allow create: if exists(/databases/$(database)/documents/rooms/$(code))
+        allow create: if existsAfter(/databases/$(database)/documents/rooms/$(code))
           && request.resource.data.hash is string
           && request.resource.data.hash.size() == 64;
         allow read, update, delete: if false;
