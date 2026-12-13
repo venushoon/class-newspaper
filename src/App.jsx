@@ -4,7 +4,7 @@ import {
   onSnapshot, query, where, writeBatch, getCountFromServer,
   deleteField, serverTimestamp,
 } from 'firebase/firestore';
-import { db, initError } from './firebase.js';
+import { db, initError, ensureAnonymousAuth } from './firebase.js';
 import {
   teacherHash, makeRoomCode, todaySeoul, compressPhoto,
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
@@ -42,7 +42,7 @@ function loadTeacherRooms() {
   try {
     const list = JSON.parse(localStorage.getItem(TEACHER_ROOMS_KEY) || '[]');
     return Array.isArray(list)
-      ? list.filter((r) => r && /^\d{6}$/.test(r.code || '') && r.name)
+      ? list.filter((r) => r && /^(\d{6}|\d{8})$/.test(r.code || '') && r.name)
       : [];
   } catch { return []; }
 }
@@ -61,8 +61,9 @@ function forgetTeacherRoom(code) {
   } catch {}
 }
 
-// 선생님 쓰기: 증명(비밀번호 해시)을 실어 보내 규칙 검증을 통과한 뒤,
-// 곧바로 증명 필드만 지운다. 증명이 문서에 오래 남아 있지 않게 하기 위해서다.
+// 옛 방식 선생님 쓰기: 증명(비밀번호 해시)을 실어 보내고 곧바로 지운다.
+// 새 규칙 게시 후에는 ownerUid가 내 uid인 방에서 증명 없이 쓰므로 이 경로는
+// 규칙 게시 전 구간과, 아직 claim하지 않은 방에서만 쓰인다.
 async function teacherUpdate(ref, data, proof) {
   await updateDoc(ref, { ...data, teacherProof: proof });
   await updateDoc(ref, { teacherProof: deleteField() });
@@ -73,7 +74,12 @@ export default function App() {
   const [room, setRoom] = useState(null); // {code, name, issue, date, size, students, status}
   const [studentName, setStudentName] = useState(session.get('student'));
   const [proof, setProof] = useState(session.get('proof'));
+  const [uid, setUid] = useState(null);
   const [toast, setToast] = useState('');
+
+  // 익명 로그인으로 uid를 확보한다. 콘솔에서 아직 켜지 않았으면 null로 두고
+  // 기존 비밀번호 증명 방식으로 동작한다.
+  useEffect(() => { ensureAnonymousAuth().then(setUid); }, []);
 
   const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3500); };
 
@@ -135,6 +141,7 @@ export default function App() {
 
       {view === 'home' && (
         <Home
+          uid={uid}
           onRoomReady={(code, data, isTeacher, hash) => {
             enterRoom(code, data);
             if (isTeacher) {
@@ -157,7 +164,8 @@ export default function App() {
       )}
       {view === 'teacher' && (
         <Teacher
-          room={room} proof={proof}
+          room={room} proof={proof} uid={uid}
+          onLogout={() => { setProof(''); session.set('proof', ''); }}
           onLogin={(code, data, hash) => {
             rememberTeacherRoom(code, data.name);
             enterRoom(code, data); setProof(hash); session.set('proof', hash);
@@ -175,7 +183,7 @@ export default function App() {
 }
 
 /* ---------------- 시작 화면 ---------------- */
-function Home({ onRoomReady, onStudentReady, showToast }) {
+function Home({ uid, onRoomReady, onStudentReady, showToast }) {
   const [form, setForm] = useState({
     name: '우리반 신문', issue: '1', date: todaySeoul(), size: 'A3', password: '',
   });
@@ -192,47 +200,61 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
     }
     setBusy(true);
     try {
-      for (let attempt = 0; attempt < 5; attempt++) {
-        const code = makeRoomCode();
-        const roomRef = doc(db, 'rooms', code);
-        if ((await getDoc(roomRef)).exists()) continue;
-        const data = {
-          name: form.name.trim(), issue: form.issue || '1', date: form.date,
-          size: form.size, students: [], status: 'open', createdAt: serverTimestamp(),
-        };
-        const hash = await teacherHash(form.password, code);
-        const privateRef = doc(db, 'rooms', code, 'private', 'teacher');
-        try {
-          // 방 문서와 비밀번호 해시를 한 배치로 써서, 한쪽만 남는 방이 생기지 않게 한다.
-          // (새 규칙의 existsAfter가 있어야 배치가 통과한다. 규칙 재게시 전에는
-          //  아래 순차 쓰기로 자동 대체되므로 앱이 깨지지 않는다.)
-          const batch = writeBatch(db);
-          batch.set(roomRef, data);
-          batch.set(privateRef, { hash });
-          await batch.commit();
-        } catch (batchErr) {
-          if (batchErr?.code !== 'permission-denied') throw batchErr;
-          // 옛 규칙이거나 코드가 이미 쓰인 경우. 방이 이미 있으면 다음 코드로.
+      const myUid = uid || await ensureAnonymousAuth();
+      // 새 방 코드는 8자리. 규칙 재게시 전에는 현재 규칙(6자리)에 막히므로,
+      // 그 경우에만 6자리로 대체해 앱이 깨지지 않게 하고 안내한다.
+      for (const length of [8, 6]) {
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const code = makeRoomCode(length);
+          const roomRef = doc(db, 'rooms', code);
           if ((await getDoc(roomRef)).exists()) continue;
-          await setDoc(roomRef, data);
-          let lastErr = null;
-          for (let i = 0; i < 3; i++) {
-            try { await setDoc(privateRef, { hash }); lastErr = null; break; }
-            catch (e) {
-              lastErr = e;
-              await new Promise((r) => setTimeout(r, 600 * (i + 1)));
+          const data = {
+            name: form.name.trim(), issue: form.issue || '1', date: form.date,
+            size: form.size, students: [], status: 'open', createdAt: serverTimestamp(),
+            ...(myUid ? { ownerUid: myUid } : {}),
+          };
+          const hash = await teacherHash(form.password, code);
+          const privateRef = doc(db, 'rooms', code, 'private', 'teacher');
+          let denied = false;
+          try {
+            // 방 문서와 비밀번호 해시를 한 배치로 써서, 한쪽만 남는 방이 생기지 않게 한다.
+            const batch = writeBatch(db);
+            batch.set(roomRef, data);
+            batch.set(privateRef, { hash });
+            await batch.commit();
+          } catch (batchErr) {
+            if (batchErr?.code !== 'permission-denied') throw batchErr;
+            if ((await getDoc(roomRef)).exists()) continue;
+            // 옛 규칙 구간: 순차 쓰기로 대체한다.
+            try {
+              await setDoc(roomRef, data);
+            } catch (e) {
+              if (e?.code === 'permission-denied') { denied = true; }
+              else throw e;
+            }
+            if (!denied) {
+              let lastErr = null;
+              for (let i = 0; i < 3; i++) {
+                try { await setDoc(privateRef, { hash }); lastErr = null; break; }
+                catch (e) {
+                  lastErr = e;
+                  await new Promise((r) => setTimeout(r, 600 * (i + 1)));
+                }
+              }
+              if (lastErr) {
+                try { await deleteDoc(roomRef); } catch {}
+                throw new Error(
+                  `선생님 비밀번호 저장에 실패했어요. 방 코드 ${code}는 쓰지 말고 다시 만들어 주세요. (${lastErr.message})`);
+              }
             }
           }
-          if (lastErr) {
-            // 비밀번호 없는 방이 남지 않게 롤백을 시도한다(규칙상 막힐 수 있다).
-            try { await deleteDoc(roomRef); } catch {}
-            throw new Error(
-              `선생님 비밀번호 저장에 실패했어요. 방 코드 ${code}는 쓰지 말고 다시 만들어 주세요. (${lastErr.message})`);
-          }
+          if (denied) break; // 이 길이는 현재 규칙이 막음 → 짧은 코드로 대체
+          showToast(length === 8
+            ? `방을 만들었어요. 참여 코드는 ${code}예요.`
+            : `방을 만들었어요. 참여 코드는 ${code}예요. (보안 규칙 게시 전이라 6자리로 만들었어요)`);
+          onRoomReady(code, data, true, hash);
+          return;
         }
-        showToast(`방을 만들었어요. 참여 코드는 ${code}예요.`);
-        onRoomReady(code, data, true, hash);
-        return;
       }
       showToast('방 코드 생성에 실패했어요. 다시 시도해 주세요.');
     } catch (e) {
@@ -242,7 +264,7 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
 
   const lookupRoom = async () => {
     const code = joinCode.trim();
-    if (code.length !== 6) { showToast('6자리 참여 코드를 입력해 주세요.'); return; }
+    if (![6, 8].includes(code.length)) { showToast('참여 코드를 입력해 주세요. (새 방 8자리, 옛 방 6자리)'); return; }
     setBusy(true);
     try {
       const snap = await getDoc(doc(db, 'rooms', code));
@@ -277,7 +299,7 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
           <input type="password" value={form.password} onChange={set('password')} placeholder="8자 이상" />
         </label>
         <button className="primary" disabled={busy} onClick={createRoom}>방 만들기</button>
-        <p className="hint">방을 만들면 6자리 참여 코드가 생겨요. 학생들에게 코드를 알려 주세요.</p>
+        <p className="hint">방을 만들면 8자리 참여 코드가 생겨요. 학생들에게 코드를 알려 주세요.</p>
       </section>
 
       <section className="card role-student">
@@ -285,8 +307,8 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
         <h2>기자로 참여하기</h2>
         <label>참여 코드
           <div className="row">
-            <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              placeholder="6자리 숫자" inputMode="numeric" className="code-input" />
+            <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
+              placeholder="참여 코드 숫자" inputMode="numeric" className="code-input" />
             <button disabled={busy} onClick={lookupRoom}>방 찾기</button>
           </div>
         </label>
@@ -374,6 +396,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
     }
     setBusy(true);
     try {
+      await ensureAnonymousAuth();
       // 제출 직전에 방을 다시 읽어, 발행으로 호수가 바뀌었으면 새 호수로 제출한다.
       const snap = await getDoc(doc(db, 'rooms', room.code));
       if (!snap.exists()) throw new Error('방을 찾을 수 없어요. 선생님께 참여 코드를 다시 확인해 주세요.');
@@ -464,7 +487,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
 }
 
 /* ---------------- 선생님 편집 ---------------- */
-function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
+function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast, goPreview }) {
   const [code, setCode] = useState(room?.code || session.get('code'));
   const [remembered, setRemembered] = useState(loadTeacherRooms);
   const [selectedCode, setSelectedCode] = useState(
@@ -571,26 +594,55 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
 
   const login = async () => {
     const c = manualEntry ? code.trim() : (selectedRoom?.code || '');
-    if (c.length !== 6 || !password) {
-      showToast(manualEntry ? '방 코드와 비밀번호를 입력해 주세요.' : '비밀번호를 입력해 주세요.');
+    if (![6, 8].includes(c.length)) {
+      showToast('방 코드를 입력해 주세요. (새 방 8자리, 옛 방 6자리)');
       return;
     }
     setBusy(true);
     try {
       const snap = await getDoc(doc(db, 'rooms', c));
       if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); return; }
+      const data = snap.data();
+      const myUid = uid || await ensureAnonymousAuth();
+      // 이 기기의 uid가 이미 방 주인(ownerUid)이면 비밀번호 없이 들어간다.
+      // 비밀번호를 입력했으면 옛 규칙 구간 폴백용 증명 해시도 함께 챙긴다.
+      if (myUid && data.ownerUid === myUid) {
+        const hash = password ? await teacherHash(password, c) : '';
+        onLogin(c, data, hash);
+        showToast('선생님 편집 화면에 들어왔어요.');
+        return;
+      }
+      if (!password) {
+        showToast('새 기기에서는 선생님 비밀번호를 입력해 주세요.');
+        return;
+      }
       const hash = await teacherHash(password, c);
-      // 비밀번호 검증: 증명을 실은 쓰기가 규칙을 통과하는지로 확인한다.
+      if (myUid) {
+        try {
+          // claim: 증명은 읽기 차단된 private/claim에만 쓰고, 방 문서에는
+          // ownerUid만 바꾼다. 구독 중인 학생 화면에 증명이 전달되지 않는다.
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'rooms', c, 'private', 'claim'), { uid: myUid, proof: hash });
+          batch.update(doc(db, 'rooms', c), { ownerUid: myUid });
+          await batch.commit();
+          onLogin(c, { ...data, ownerUid: myUid }, hash);
+          showToast('선생님 편집 화면에 들어왔어요. 이 기기가 방 주인으로 등록됐어요.');
+          return;
+        } catch (e) {
+          if (e?.code !== 'permission-denied') throw e;
+          // 규칙 재게시 전이거나 비밀번호가 틀린 경우. 아래 옛 방식으로 확인한다.
+        }
+      }
+      // 옛 방식 검증: 증명을 실은 쓰기가 규칙을 통과하는지로 확인한다.
       await teacherUpdate(doc(db, 'rooms', c), { teacherCheckAt: Date.now() }, hash);
-      onLogin(c, snap.data(), hash);
+      onLogin(c, data, hash);
       showToast('선생님 편집 화면에 들어왔어요.');
     } catch (e) {
       if (e?.code === 'permission-denied') showToast('비밀번호가 맞지 않아요.');
       else if (e?.code === 'unavailable' || e?.code === 'deadline-exceeded') {
         showToast('연결이 불안정해요. 인터넷 연결을 확인하고 다시 시도해 주세요.');
       } else showToast(`로그인 실패: ${e.message || e}`);
-    }
-    finally { setBusy(false); }
+    } finally { setBusy(false); }
   };
 
   if (!loggedIn) {
@@ -629,7 +681,7 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
             )}
             {passwordField(`${selectedRoom.name} 선생님 비밀번호`)}
             <button className="primary" disabled={busy} onClick={login}>편집 화면 열기</button>
-            <p className="hint login-hint">이 브라우저에 방을 기억해 둬서, 코드 없이 비밀번호만으로 들어와요.</p>
+            <p className="hint login-hint">이 기기에서 만든 방은 비밀번호 없이, 새 기기에서는 비밀번호를 입력해 들어와요.</p>
             <div className="login-alt">
               <button type="button" onClick={() => setManualEntry(true)}>다른 방 코드로 입장</button>
               {candidates.length === 1
@@ -640,11 +692,11 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
           </>
         ) : (
           <>
-            <label>방 코드<input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            <label>방 코드<input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
               inputMode="numeric" className="code-input" /></label>
             {passwordField('비밀번호')}
             <button className="primary" disabled={busy} onClick={login}>편집 화면 열기</button>
-            <p className="hint login-hint">새 기기에서는 코드를 한 번 입력하면, 다음부터 이 브라우저가 방을 기억해요.</p>
+            <p className="hint login-hint">새 기기에서는 코드와 비밀번호를 한 번 입력하면 이 기기가 방 주인으로 등록돼요.</p>
             {candidates.length > 0 && (
               <div className="login-alt">
                 <button type="button" onClick={() => setManualEntry(false)}>기억한 방으로 돌아가기</button>
@@ -658,6 +710,16 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
 
   const roomRef = doc(db, 'rooms', room.code);
   const artRef = (id) => doc(db, 'rooms', room.code, 'articles', id);
+  const isOwner = Boolean(uid && room.ownerUid === uid);
+  // 주인 uid면 증명 없이 쓴다(새 규칙). 규칙 게시 전 구간에서는 옛 규칙이
+  // 증명을 요구하므로, 거부되면 증명 방식으로 한 번 더 시도한다.
+  const writeDoc = async (ref, data) => {
+    if (isOwner) {
+      try { await updateDoc(ref, data); return; }
+      catch (e) { if (e?.code !== 'permission-denied' || !proof) throw e; }
+    }
+    await teacherUpdate(ref, data, proof);
+  };
   const visibleArticles = articles.filter((a) => issueOf(a, room) === visibleIssue);
   const currentArticles = isPastEdit ? [] : visibleArticles;
   const counts = {
@@ -672,7 +734,7 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   const approvedCountOf = (issue) => archiveCounts[String(issue)] ?? '…';
 
   const setStatus = async (a, status) => {
-    try { await teacherUpdate(artRef(a.id), { status }, proof); }
+    try { await writeDoc(artRef(a.id), { status }, proof); }
     catch (e) { showToast(`변경 실패: ${e.message}`); }
   };
 
@@ -689,10 +751,10 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
     if (!other) return;
     try {
       if ((a.order ?? 0) === (other.order ?? 0)) {
-        await teacherUpdate(artRef(a.id), { order: (other.order ?? 0) + dir * 0.001 }, proof);
+        await writeDoc(artRef(a.id), { order: (other.order ?? 0) + dir * 0.001 }, proof);
       } else {
-        await teacherUpdate(artRef(a.id), { order: other.order }, proof);
-        await teacherUpdate(artRef(other.id), { order: a.order }, proof);
+        await writeDoc(artRef(a.id), { order: other.order }, proof);
+        await writeDoc(artRef(other.id), { order: a.order }, proof);
       }
     } catch (e) { showToast(`순서 변경 실패: ${e.message}`); }
   };
@@ -700,7 +762,11 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   const remove = async (a) => {
     if (!confirm(`'${a.title}' 기사를 지울까요?`)) return;
     try {
-      // 삭제 규칙은 문서에 실린 증명을 보므로, 먼저 증명을 심고 지운다.
+      if (isOwner) {
+        try { await deleteDoc(artRef(a.id)); return; }
+        catch (e) { if (e?.code !== 'permission-denied' || !proof) throw e; }
+      }
+      // 옛 규칙 구간: 삭제 규칙이 문서에 실린 증명을 보므로 먼저 심고 지운다.
       await updateDoc(artRef(a.id), { teacherProof: proof });
       await deleteDoc(artRef(a.id));
     } catch (e) { showToast(`삭제 실패: ${e.message}`); }
@@ -708,7 +774,7 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
 
   const saveStudentsList = async (students, msg) => {
     try {
-      await teacherUpdate(roomRef, { students }, proof);
+      await writeDoc(roomRef, { students }, proof);
       onRoomChange({ students });
       setStudentsText(students.join('\n'));
       showToast(msg);
@@ -765,7 +831,7 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
     try {
       // issue 필드 없는 옛 기사를 현재 호로 귀속
       for (const a of articles.filter((x) => x.issue == null)) {
-        await teacherUpdate(artRef(a.id), { issue: currentIssue }, proof);
+        await writeDoc(artRef(a.id), { issue: currentIssue }, proof);
       }
       const record = { issue: currentIssue, date: room.date };
       const nextPublished = [
@@ -774,7 +840,7 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
       const data = {
         publishedIssues: nextPublished, issue: nextIssue, date: todaySeoul(),
       };
-      await teacherUpdate(roomRef, data, proof);
+      await writeDoc(roomRef, data, proof);
       onRoomChange(data);
       showToast(`제${currentIssue}호를 발행했어요. 이제 제${nextIssue}호 기사를 받아요.`);
     } catch (e) { showToast(`발행 실패: ${e.message}`); }
@@ -793,7 +859,7 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
 
   const applyPolish = async () => {
     try {
-      await teacherUpdate(artRef(polish.id), polish.after, proof);
+      await writeDoc(artRef(polish.id), polish.after, proof);
       setPolish(null);
       showToast('AI 다듬기를 적용했어요.');
     } catch (e) { showToast(`적용 실패: ${e.message}`); }
@@ -801,7 +867,7 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
 
   const saveEdit = async () => {
     try {
-      await teacherUpdate(artRef(editing.id), {
+      await writeDoc(artRef(editing.id), {
         title: editing.title, subtitle: editing.subtitle, body: editing.body,
         photoCaption: editing.photoCaption || '',
       }, proof);
@@ -1015,6 +1081,7 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
           <h3>방 정보</h3>
           <p>{room.name} 제{room.issue}호 · {room.date} · {room.size}</p>
           <p>참여 코드 <strong className="big-code">{room.code}</strong></p>
+          <button onClick={onLogout}>선생님 다시 로그인</button>
         </section>
       </aside>
     </main>
