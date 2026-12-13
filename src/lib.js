@@ -90,3 +90,73 @@ ${body}`;
   if (!parsed.title || !parsed.body) throw new Error('AI 응답 형식이 올바르지 않아요.');
   return { title: parsed.title, subtitle: parsed.subtitle || '', body: parsed.body };
 }
+
+// ---------- 지면 자동 쪽 나눔 ----------
+// 승인 기사가 한 면을 넘으면 2면, 3면으로 자동 분배한다.
+// 실제 인쇄 면(A3/A4, 여백 10mm) 높이를 기준으로 기사 높이를 추정한다.
+// 머리기사는 전체 너비, 일반 기사는 2단, 짧은 소식은 3단으로 흐르므로
+// 일반 기사는 높이의 1/2, 짧은 소식은 1/3만큼 면을 차지하는 것으로 본다.
+const PAGE_SPEC = {
+  A3: { pageH: 1512, masthead: 175, smallHeader: 66, footer: 46, lh: 27,
+        leadCpl: 66, genCpl: 32, shortCpl: 21, leadTitleCpl: 26, genTitleCpl: 16, shortTitleCpl: 14,
+        leadPhoto: 330, genPhoto: 270 },
+  A4: { pageH: 1047, masthead: 145, smallHeader: 60, footer: 42, lh: 24.5,
+        leadCpl: 50, genCpl: 24, shortCpl: 16, leadTitleCpl: 20, genTitleCpl: 13, shortTitleCpl: 11,
+        leadPhoto: 260, genPhoto: 210 },
+};
+const linesOf = (text, cpl) => String(text || '').split(/\n+/)
+  .reduce((n, p) => n + Math.max(1, Math.ceil(p.length / cpl)), 0);
+
+function articleHeight(a, kind, spec) {
+  if (kind === 'lead') {
+    return 26 + linesOf(a.title, spec.leadTitleCpl) * 45
+      + (a.subtitle ? 30 : 0) + 28
+      + (a.photo ? spec.leadPhoto + (a.photoCaption ? 26 : 0) : 0)
+      + linesOf(a.body, spec.leadCpl) * spec.lh + 40;
+  }
+  if (kind === 'general') {
+    return 26 + linesOf(a.title, spec.genTitleCpl) * 29
+      + (a.subtitle ? 26 : 0) + 26
+      + (a.photo ? spec.genPhoto + (a.photoCaption ? 24 : 0) : 0)
+      + linesOf(a.body, spec.genCpl) * spec.lh + 22;
+  }
+  return linesOf(a.title, spec.shortTitleCpl) * 22
+    + linesOf(a.body, spec.shortCpl) * spec.lh + 30;
+}
+
+// articles: 승인 기사 배열(순서 유지). 반환: 면 배열 [{lead, general[], shorts[]}]
+export function paginateArticles(articles, size) {
+  const spec = PAGE_SPEC[size] || PAGE_SPEC.A3;
+  const sorted = [...articles];
+  const leadIdx = sorted.findIndex((a) => a.photo) >= 0
+    ? sorted.findIndex((a) => a.photo)
+    : sorted.reduce((best, a, i) => (a.body.length > (sorted[best]?.body.length || 0) ? i : best), 0);
+  const lead = sorted[leadIdx] || null;
+  const rest = sorted.filter((_, i) => i !== leadIdx);
+  const items = [
+    ...(lead ? [{ a: lead, kind: 'lead', cost: articleHeight(lead, 'lead', spec) }] : []),
+    ...rest.filter((a) => a.body.replace(/\s/g, '').length >= 150)
+      .map((a) => ({ a, kind: 'general', cost: articleHeight(a, 'general', spec) / 2 })),
+    ...rest.filter((a) => a.body.replace(/\s/g, '').length < 150)
+      .map((a) => ({ a, kind: 'short', cost: articleHeight(a, 'short', spec) / 3, strip: true })),
+  ];
+  const budget = (pageIdx) => (spec.pageH
+    - (pageIdx === 0 ? spec.masthead : spec.smallHeader) - spec.footer) * 0.94;
+  const pages = [];
+  let page = { lead: null, general: [], shorts: [] };
+  let used = 0;
+  const pushPage = () => { pages.push(page); page = { lead: null, general: [], shorts: [] }; used = 0; };
+  for (const item of items) {
+    const stripCost = item.strip && page.shorts.length === 0 ? 44 : 0; // 짧은 소식 머리
+    const hasContent = page.lead || page.general.length || page.shorts.length;
+    if (hasContent && used + stripCost + item.cost > budget(pages.length)) pushPage();
+    // 기사 하나가 한 면보다 길어도 그 면에 통째로 넣는다(빈 면·무한 루프 방지).
+    // 인쇄 시 그 기사만 면을 넘겨 이어진다.
+    if (item.kind === 'lead') page.lead = item.a;
+    else if (item.kind === 'general') page.general.push(item.a);
+    else { if (page.shorts.length === 0) used += 44; page.shorts.push(item.a); }
+    used += item.cost;
+  }
+  if (page.lead || page.general.length || page.shorts.length || pages.length === 0) pages.push(page);
+  return pages;
+}
