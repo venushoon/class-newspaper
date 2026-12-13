@@ -8,7 +8,7 @@ import {
   db, initError, ensureAnonymousAuth, watchAuth, signInWithGoogle, signOutTeacher,
 } from './firebase.js';
 import {
-  teacherHash, makeRoomCode, todaySeoul, compressPhoto,
+  makeRoomCode, todaySeoul, compressPhoto,
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
 } from './lib.js';
 
@@ -136,7 +136,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
       if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); return; }
       const data = snap.data();
       if (data.ownerUid !== uid) {
-        showToast('이 방은 지금 구글 계정의 방이 아니에요. 기존 방 연결로 먼저 연결해 주세요.');
+        showToast('이 방은 지금 구글 계정의 방이 아니에요. 내 방 목록에 있는 방만 열 수 있어요.');
         return;
       }
       onEnter(code, data);
@@ -333,56 +333,6 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
         </>
       )}
     </div>
-  );
-}
-
-// 기존 방 연결: 비밀번호 방식이던 옛 방을 구글 계정에 한 번만 연결한다.
-// 코드+비밀번호가 맞으면 ownerUid가 구글 uid로 이전(claim)되고,
-// 이후에는 비밀번호 없이 구글 로그인만으로 입장한다.
-function LinkExistingRoom({ authUser, showToast, onEnter }) {
-  const [code, setCode] = useState('');
-  const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const link = async () => {
-    const c = code.trim();
-    if (![6, 8].includes(c.length) || !password) {
-      showToast('기존 방 코드와 선생님 비밀번호를 입력해 주세요.');
-      return;
-    }
-    setBusy(true);
-    try {
-      const snap = await getDoc(doc(db, 'rooms', c));
-      if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); return; }
-      const data = snap.data();
-      if (data.ownerUid === authUser.uid) { onEnter(c, data); return; }
-      const hash = await teacherHash(password, c);
-      // 증명은 읽기 차단된 private/claim에만 쓰고, 방 문서에는 ownerUid만 바꾼다.
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'rooms', c, 'private', 'claim'), { uid: authUser.uid, proof: hash });
-      batch.update(doc(db, 'rooms', c), { ownerUid: authUser.uid });
-      await batch.commit();
-      showToast('기존 방을 구글 계정에 연결했어요. 이제 비밀번호 없이 입장해요.');
-      onEnter(c, { ...data, ownerUid: authUser.uid });
-    } catch (e) {
-      if (e?.code === 'permission-denied') showToast('비밀번호가 맞지 않아요.');
-      else if (e?.code === 'unavailable' || e?.code === 'deadline-exceeded') {
-        showToast('연결이 불안정해요. 인터넷 연결을 확인하고 다시 시도해 주세요.');
-      } else showToast(`방 연결 실패: ${e.message || e}`);
-    } finally { setBusy(false); }
-  };
-
-  return (
-    <details className="link-room">
-      <summary>기존 방 연결 (비밀번호로 만들던 옛 방)</summary>
-      <p className="hint">옛 방 코드와 선생님 비밀번호를 한 번만 입력하면 이 구글 계정의 방이 돼요.</p>
-      <label>방 코드<input value={code} inputMode="numeric" className="code-input"
-        onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 8))} /></label>
-      <label>선생님 비밀번호<input type="password" value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        onKeyDown={(e) => e.key === 'Enter' && link()} /></label>
-      <button type="button" className="primary" disabled={busy} onClick={link}>구글 계정에 연결하기</button>
-    </details>
   );
 }
 
@@ -627,7 +577,6 @@ function Home({ authUser, onRoomReady, onStudentReady, showToast, onRoomDeleted 
             </div>
             <button className="primary" disabled={busy} onClick={createRoom}>방 만들기</button>
             <p className="hint">방을 만들면 8자리 참여 코드가 생겨요. 학생들에게 코드를 알려 주세요.</p>
-            <LinkExistingRoom authUser={authUser} showToast={showToast} onEnter={onRoomReady} />
           </>
         )}
       </section>
@@ -834,6 +783,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [archiveLoading, setArchiveLoading] = useState(false);
   const [archiveCounts, setArchiveCounts] = useState({}); // 호수 -> 승인 기사 수
   const [codeEntry, setCodeEntry] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all'); // all|pending|approved|rejected
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
   // 구글 계정이 이 방의 주인일 때만 편집 화면을 연다.
   const loggedIn = Boolean(room && isTeacherAccount && room.ownerUid === authUser.uid);
@@ -932,7 +882,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); return; }
       const data = snap.data();
       if (data.ownerUid !== authUser.uid) {
-        showToast('이 방은 지금 구글 계정의 방이 아니에요. 기존 방 연결로 먼저 연결해 주세요.');
+        showToast('이 방은 지금 구글 계정의 방이 아니에요. 내 방 목록에 있는 방만 열 수 있어요.');
         return;
       }
       onLogin(c, data);
@@ -968,7 +918,6 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                 </div>
               </label>
             </div>
-            <LinkExistingRoom authUser={authUser} showToast={showToast} onEnter={onLogin} />
             <p className="hint login-hint">새 방 만들기는 시작 화면에서 할 수 있어요.</p>
           </>
         )}
@@ -983,12 +932,16 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const visibleArticles = articles.filter((a) => issueOf(a, room) === visibleIssue);
   const currentArticles = isPastEdit ? [] : visibleArticles;
   const counts = {
+    all: visibleArticles.length,
     pending: visibleArticles.filter((a) => a.status === 'pending').length,
     approved: visibleArticles.filter((a) => a.status === 'approved').length,
     rejected: visibleArticles.filter((a) => a.status === 'rejected').length,
   };
+  const listedArticles = statusFilter === 'all'
+    ? visibleArticles
+    : visibleArticles.filter((a) => a.status === statusFilter);
   const openIssueEdit = (issue) => {
-    setEditing(null); setPolish(null); setArchive(null);
+    setEditing(null); setPolish(null); setArchive(null); setStatusFilter('all');
     setEditIssue(String(issue) === currentIssue ? null : String(issue));
   };
   const approvedCountOf = (issue) => archiveCounts[String(issue)] ?? '…';
@@ -1185,18 +1138,26 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         )}
         <div className="review-head">
           <h2>{isPastEdit ? `제${visibleIssue}호 기사 편집` : `제${currentIssue}호 제출 기사 검토`}</h2>
-          <div className="count-chips">
-            <span className="count-chip pending">검토 중 <strong>{counts.pending}</strong></span>
-            <span className="count-chip approved">승인 <strong>{counts.approved}</strong></span>
-            <span className="count-chip rejected">반려 <strong>{counts.rejected}</strong></span>
+          <div className="count-chips" role="group" aria-label="기사 상태 필터">
+            {[['all', '전체'], ['pending', '검토 중'], ['approved', '승인'], ['rejected', '반려']].map(([key, label]) => (
+              <button key={key} type="button"
+                className={`count-chip ${key}${statusFilter === key ? ' on' : ''}`}
+                aria-pressed={statusFilter === key}
+                onClick={() => setStatusFilter(key)}>
+                {label} <strong>{counts[key]}</strong>
+              </button>
+            ))}
           </div>
         </div>
         {visibleArticles.length === 0 && <p className="hint">{isPastEdit ? `제${visibleIssue}호에 기사가 없어요.` : <>제{currentIssue}호에 아직 제출된 기사가 없어요. 참여 코드 <strong>{room.code}</strong>를 학생들에게 알려 주세요.</>}</p>}
-        {visibleArticles.map((a) => (
+        {visibleArticles.length > 0 && listedArticles.length === 0 && (
+          <p className="hint">이 상태의 기사가 없어요. 위에서 '전체'를 눌러 보세요.</p>
+        )}
+        {listedArticles.map((a) => (
           <article key={a.id} className={`article-row ${a.status}`}>
             <div className="article-head">
               <span className={`badge ${a.status}`}>
-                {a.status === 'pending' ? '검토 중' : a.status === 'approved' ? '승인' : '반려'}
+                {a.status === 'pending' ? '검토 중' : a.status === 'approved' ? '승인' : a.status === 'rejected' ? '반려' : a.status || '상태 없음'}
               </span>
               <strong>{a.title}</strong>
               <span className="hint">{a.type} · {a.author} 기자</span>
@@ -1207,7 +1168,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             <div className="row wrap article-actions">
               {a.status !== 'approved' && <button className="approve-btn" onClick={() => setStatus(a, 'approved')}>승인 도장 찍기</button>}
               {a.status !== 'rejected' && <button className="reject-btn" onClick={() => setStatus(a, 'rejected')}>반려</button>}
-              <button onClick={() => setEditing({ ...a })}>수정</button>
+              <button className="edit-btn" aria-expanded={editing?.id === a.id}
+                onClick={() => setEditing(editing?.id === a.id ? null : { ...a })}>
+                {editing?.id === a.id ? '편집 닫기' : '편집'}
+              </button>
               <button disabled={busy} onClick={() => runPolish(a)}>AI 다듬기</button>
               <button disabled={!canMove(a, -1)} onClick={() => move(a, -1)} aria-label="위로">↑</button>
               <button disabled={!canMove(a, 1)} onClick={() => move(a, 1)} aria-label="아래로">↓</button>
