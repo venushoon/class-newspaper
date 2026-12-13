@@ -403,6 +403,50 @@ textarea { line-height: 1.65; resize: vertical; }
 .login-hint { color: rgba(255, 253, 240, .75); margin: 12px 0 0; }
 .login-alt { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 
+/* 구글 로그인 · 내 방 목록 (선생님 편집실) */
+.google-btn {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  width: 100%; margin-top: 16px; padding: 13px 20px;
+  background: #fff; color: #1f1f1f; font-size: 17px; font-weight: 700;
+  white-space: nowrap;
+}
+.google-btn svg { width: 22px; height: 22px; flex: none; }
+.account-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  margin: 12px 0 4px; font-size: 14px; color: rgba(255, 253, 240, .9);
+  overflow-wrap: anywhere;
+}
+.account-row span { flex: 1 1 180px; min-width: 0; }
+.account-row button {
+  background: transparent; color: rgba(255, 253, 240, .85);
+  border-color: rgba(255, 253, 240, .45); box-shadow: none;
+  padding: 5px 11px; font-size: 13.5px; white-space: nowrap;
+}
+.my-rooms { margin: 14px 0 6px; }
+.my-rooms h3, .role-teacher h3 {
+  font-family: var(--display); font-size: 21px; color: var(--chalk);
+  margin: 16px 0 6px;
+}
+.my-room-pick {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px;
+  width: 100%; text-align: left; margin-top: 8px;
+  background: rgba(255, 253, 240, .08); color: var(--chalk);
+  border-color: rgba(255, 253, 240, .45); box-shadow: none;
+}
+.my-room-pick:hover:not(:disabled) {
+  background: var(--chalk); color: var(--ink); border-color: var(--ink);
+  box-shadow: 2px 2px 0 var(--ink);
+}
+.my-room-pick strong { font-size: 17px; overflow-wrap: break-word; }
+.my-room-pick span { font-size: 13px; opacity: .75; white-space: nowrap; }
+.link-room { margin-top: 18px; border-top: 1.5px dashed rgba(255, 253, 240, .35); padding-top: 12px; }
+.link-room summary { cursor: pointer; font-weight: 700; font-size: 14.5px; color: rgba(255, 253, 240, .9); }
+.link-room .primary { width: 100%; margin-top: 6px; }
+.code-entry { margin-top: 16px; }
+.code-entry .row { flex-wrap: nowrap; }
+.code-entry .row button { white-space: nowrap; align-self: end; }
+.teacher-chip { white-space: nowrap; }
+
 .teacher-layout { grid-template-columns: minmax(0, 1fr) 320px; gap: 22px; font-size: 15px; }
 .review-card { padding: 20px 22px; }
 .review-head {
