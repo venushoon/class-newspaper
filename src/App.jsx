@@ -27,9 +27,37 @@ const SIX_W = [
 ];
 
 // 기사의 호수. issue 필드가 없는 옛 기사는 현재 호수로 본다.
-const issueOf = (a, room) => String(a.issue ?? room.issue);
+const issueOf = (a, room) => String(a?.issue ?? room?.issue ?? '1');
 // 호별 쿼리는 복합 인덱스를 피하려고 orderBy 없이 읽고 여기서 정렬한다.
-const byOrder = (a, b) => (a.order ?? 0) - (b.order ?? 0);
+const byOrder = (a, b) => (Number(a?.order) || 0) - (Number(b?.order) || 0);
+
+// Firestore 문서 형태가 예상과 달라도(옛 방, 수동 수정 등) 화면이
+// 통째로 죽지 않게 배열·문자열로 정규화해서 쓴다.
+const asArray = (v) => (Array.isArray(v) ? v : []);
+const studentsOf = (room) => asArray(room?.students).filter((n) => typeof n === 'string' && n);
+const publishedOf = (room) => asArray(room?.publishedIssues)
+  .filter((r) => r && typeof r === 'object' && r.issue != null)
+  .map((r) => ({ issue: String(r.issue), date: String(r.date || '') }))
+  .sort((x, y) => Number(x.issue) - Number(y.issue));
+const textOf = (v, fallback = '') => (v == null ? fallback : String(v));
+
+// 렌더 중 예외가 나도 칠판 배경만 남는 빈 화면이 되지 않게 안내를 띄운다.
+class ErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error) { console.error('화면 오류:', error); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <main className="card narrow">
+        <h2>화면을 여는 중 문제가 생겼어요</h2>
+        <p>새로고침하면 대부분 해결돼요. 계속 이 화면이 나오면 아래 오류 내용을 선생님께 알려 주세요.</p>
+        <button className="primary" onClick={() => window.location.reload()}>새로고침하기</button>
+        <p className="hint">{String(this.state.error?.message || this.state.error)}</p>
+      </main>
+    );
+  }
+}
 
 const session = {
   get(k) { try { return sessionStorage.getItem(`cn-${k}`) || ''; } catch { return ''; } },
@@ -218,15 +246,14 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
         <p className="hint">아직 만든 방이 없어요. 아래에서 새 신문 방을 만들어 주세요.</p>
       )}
       {(rooms || []).map((r) => {
-        const published = [...(r.publishedIssues || [])]
-          .sort((x, y) => Number(x.issue) - Number(y.issue));
+        const published = publishedOf(r);
         const busy = busyCode === r.code;
         return (
           <div key={r.code} className="my-room-card">
             <div className="my-room-head">
               <strong>{r.name}</strong>
               <span className="my-room-meta">
-                참여 코드 {r.code} · {r.size || 'A3'} · 학생 {(r.students || []).length}명
+                참여 코드 {r.code} · {r.size || 'A3'} · 학생 {studentsOf(r).length}명
               </span>
             </div>
             <p className="my-room-current">
@@ -423,6 +450,7 @@ export default function App() {
         )}
       </header>
 
+      <ErrorBoundary key={`${view}-${room?.code || 'noroom'}`}>
       {view === 'home' && (
         <Home
           authUser={authUser}
@@ -462,6 +490,7 @@ export default function App() {
         />
       )}
       {view === 'preview' && room && <Preview room={room} />}
+      </ErrorBoundary>
 
       {toast && <div className="toast no-print">{toast}</div>}
     </div>
@@ -791,14 +820,13 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const currentIssue = room ? String(room.issue) : null;
   const isPastEdit = editIssue !== null && editIssue !== currentIssue;
   const visibleIssue = isPastEdit ? editIssue : currentIssue;
-  const publishedIssues = [...(room?.publishedIssues || [])]
-    .sort((x, y) => Number(x.issue) - Number(y.issue));
+  const publishedIssues = publishedOf(room);
   const publishedEmpty = publishedIssues.length === 0;
   const publishedKey = publishedIssues.map((r) => r.issue).join(',');
 
   useEffect(() => {
     if (!loggedIn) return;
-    setStudentsText((room.students || []).join('\n'));
+    setStudentsText(studentsOf(room).join('\n'));
   }, [loggedIn, room?.code]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 검토 목록은 보고 있는 호수의 기사만 읽는다(호가 쌓여도 읽기량이 늘지 않게).
@@ -997,7 +1025,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const addStudent = async () => {
     const name = newStudent.trim();
     if (!name) { showToast('추가할 학생 이름을 입력해 주세요.'); return; }
-    const students = room.students || [];
+    const students = studentsOf(room);
     if (students.includes(name)) { showToast(`'${name}'은(는) 이미 명단에 있어요.`); return; }
     if (await saveStudentsList([...students, name], `'${name}' 학생을 명단에 추가했어요.`)) {
       setNewStudent('');
@@ -1006,7 +1034,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
 
   const renameStudent = async () => {
     const name = editingStudent.value.trim();
-    const students = room.students || [];
+    const students = studentsOf(room);
     if (!name) { showToast('이름을 입력해 주세요.'); return; }
     if (students.some((n, i) => n === name && i !== editingStudent.idx)) {
       showToast(`'${name}'은(는) 이미 명단에 있어요.`); return;
@@ -1018,7 +1046,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   };
 
   const deleteStudent = async (idx) => {
-    const students = room.students || [];
+    const students = studentsOf(room);
     if (!confirm(`'${students[idx]}' 학생을 명단에서 지울까요?`)) return;
     await saveStudentsList(
       students.filter((_, i) => i !== idx),
@@ -1159,17 +1187,20 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               <span className={`badge ${a.status}`}>
                 {a.status === 'pending' ? '검토 중' : a.status === 'approved' ? '승인' : a.status === 'rejected' ? '반려' : a.status || '상태 없음'}
               </span>
-              <strong>{a.title}</strong>
-              <span className="hint">{a.type} · {a.author} 기자</span>
+              <strong>{textOf(a.title, '제목 없음')}</strong>
+              <span className="hint">{textOf(a.type, '학급 소식')} · {textOf(a.author, '이름 없음')} 기자</span>
             </div>
-            {a.subtitle && <p className="subtitle">{a.subtitle}</p>}
-            <p className="body-preview">{a.body}</p>
-            {a.photo && <img className="photo-thumb" src={a.photo} alt={a.photoCaption || '기사 사진'} />}
+            {a.subtitle && <p className="subtitle">{textOf(a.subtitle)}</p>}
+            <p className="body-preview">{textOf(a.body)}</p>
+            {typeof a.photo === 'string' && a.photo && <img className="photo-thumb" src={a.photo} alt={textOf(a.photoCaption, '기사 사진')} />}
             <div className="row wrap article-actions">
               {a.status !== 'approved' && <button className="approve-btn" onClick={() => setStatus(a, 'approved')}>승인 도장 찍기</button>}
               {a.status !== 'rejected' && <button className="reject-btn" onClick={() => setStatus(a, 'rejected')}>반려</button>}
               <button className="edit-btn" aria-expanded={editing?.id === a.id}
-                onClick={() => setEditing(editing?.id === a.id ? null : { ...a })}>
+                onClick={() => setEditing(editing?.id === a.id ? null : {
+                  ...a, title: textOf(a.title), subtitle: textOf(a.subtitle),
+                  body: textOf(a.body), photoCaption: textOf(a.photoCaption),
+                })}>
                 {editing?.id === a.id ? '편집 닫기' : '편집'}
               </button>
               <button disabled={busy} onClick={() => runPolish(a)}>AI 다듬기</button>
@@ -1191,11 +1222,11 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             )}
             {editing?.id === a.id && (
               <div className="edit-box">
-                <label>표제<input value={editing.title}
+                <label>표제<input value={editing.title || ''}
                   onChange={(e) => setEditing({ ...editing, title: e.target.value })} /></label>
                 <label>부제<input value={editing.subtitle || ''}
                   onChange={(e) => setEditing({ ...editing, subtitle: e.target.value })} /></label>
-                <label>본문<textarea rows={6} value={editing.body}
+                <label>본문<textarea rows={6} value={editing.body || ''}
                   onChange={(e) => setEditing({ ...editing, body: e.target.value })} /></label>
                 <div className="row">
                   <button className="primary" onClick={saveEdit}>저장</button>
@@ -1212,18 +1243,18 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
 
       <aside className="teacher-side">
         <section className="card side-card">
-          <h3>학생 명단 {(room.students || []).length}명</h3>
+          <h3>학생 명단 {studentsOf(room).length}명</h3>
           <div className="row roster-add">
             <input value={newStudent} placeholder="추가할 학생 이름"
               onChange={(e) => setNewStudent(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && addStudent()} />
             <button className="primary" onClick={addStudent}>추가</button>
           </div>
-          {(room.students || []).length === 0
+          {studentsOf(room).length === 0
             ? <p className="hint">아직 명단이 없어요. 이름을 추가하면 학생 입장 화면에서 고를 수 있어요.</p>
             : (
               <ul className="roster-list">
-                {(room.students || []).map((n, i) => (
+                {studentsOf(room).map((n, i) => (
                   <li key={`${n}-${i}`}>
                     {editingStudent?.idx === i ? (
                       <>
@@ -1315,13 +1346,13 @@ function Preview({ room }) {
     // 현재 호의 승인 기사만 읽는다. 발행 기록이 아직 없으면 issue 없는 옛 기사도
     // 현재 호이므로 승인 기사 전체를 읽는다(전부 현재 호 기사다).
     const col = collection(db, 'rooms', room.code, 'articles');
-    const q = !(room.publishedIssues?.length)
+    const q = publishedOf(room).length === 0
       ? query(col, where('status', '==', 'approved'))
       : query(col, where('issue', '==', String(room.issue)),
           where('status', '==', 'approved'));
     return onSnapshot(q, (snap) =>
       setArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder)));
-  }, [room.code, room.issue, room.publishedIssues?.length]);
+  }, [room.code, room.issue, publishedOf(room).length]);
 
   return (
     <main>
@@ -1344,7 +1375,8 @@ function Preview({ room }) {
 
 /* 신문 한 호 지면. 현재 호 미리보기와 지난 신문 보기가 함께 쓴다.
    기사가 한 면을 넘으면 자동으로 2면, 3면으로 나뉜다. */
-function Sheet({ room, issue, date, size, articles, showCode = false }) {
+function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false }) {
+  const size = sizeProp === 'A4' ? 'A4' : 'A3';
   const pages = useMemo(() => paginateArticles(articles, size), [articles, size]);
   const totalPages = pages.length;
 
@@ -1360,7 +1392,7 @@ function Sheet({ room, issue, date, size, articles, showCode = false }) {
           {a.photoCaption && <figcaption>{a.photoCaption}</figcaption>}
         </figure>
       )}
-      {a.body.split(/\n+/).map((para, i) => <p key={i} className="body-text">{para}</p>)}
+      {textOf(a.body).split(/\n+/).map((para, i) => <p key={i} className="body-text">{para}</p>)}
     </article>
   );
 
@@ -1401,9 +1433,9 @@ function Sheet({ room, issue, date, size, articles, showCode = false }) {
               <div className="shorts-grid">
                 {page.shorts.map((a) => (
                   <article key={a.id}>
-                    <strong>{a.title}</strong>
-                    <p>{a.body}</p>
-                    <span className="byline">{a.author} 기자</span>
+                    <strong>{textOf(a.title, '제목 없음')}</strong>
+                    <p>{textOf(a.body)}</p>
+                    <span className="byline">{textOf(a.author, '이름 없음')} 기자</span>
                   </article>
                 ))}
               </div>
