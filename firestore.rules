@@ -4,80 +4,117 @@ rules_version = '2';
 //
 // ⚠️ 적용 방법: Firebase 콘솔 → 학급신문 프로젝트 → Firestore Database
 //    → 규칙 탭에 이 내용을 붙여 넣고 게시한다.
+// ⚠️ 순서: 먼저 Authentication에서 익명 로그인을 활성화하고, 그다음 이 규칙을
+//    게시한다. 익명 로그인이 꺼진 상태에서 이 규칙을 먼저 게시하면 학생 제출과
+//    방 만들기가 모두 막힌다.
 //
-// 보안 방식 (학급용 간이 인증) — 한계를 정확히 적는다
-// - 방 코드는 2~9 숫자 6자리(262,144가지)이고 방 문서 get이 열려 있어,
-//   코드를 하나씩 넣어 보는 대입으로 방을 찾을 수 있다. list 차단만으로는 막지 못한다.
-// - 코드를 알면 학생 명단과 모든 기사(검토 중·반려 포함)를 읽을 수 있다.
-//   기사 get/list가 열려 있기 때문이다.
-// - 학생은 기사 제출(create, 상태 pending)만 할 수 있다. 이름만으로 본인 확인은 안 된다.
-// - 선생님 수정·삭제는 비밀번호 해시(teacherProof)를 실어 보낸 쓰기만 허용한다.
-//   해시 원본은 읽기 차단된 rooms/{code}/private/teacher 에만 있고,
-//   규칙이 그 값과 대조한다. 앱은 쓰기 직후 증명 필드를 지우지만,
-//   지우기 전까지 구독 중인 클라이언트에 증명 값이 전달될 수 있다.
-//   증명을 본 사람은 그 방의 모든 쓰기·삭제가 가능하다.
-// - 우리 학급 전용이라는 전제의 간이 보안이다. 근본 해결은 정식 인증
-//   (예: Firebase Anonymous Auth + ownerUid 비교)으로의 전환이다.
+// 보안 방식 (Anonymous Auth + ownerUid)
+// - 학생·교사 모두 익명 로그인 uid를 갖는다. 방 문서의 ownerUid가 교사 uid다.
+// - 교사 쓰기(승인/수정/삭제/명단/발행)는 request.auth.uid == ownerUid 일 때만
+//   허용한다. 일상 쓰기에서 비밀번호 증명을 문서에 쓰지 않으므로, 구독 중인
+//   학생 화면에 증명이 전달되는 일이 없다.
+// - 교사 비밀번호는 새 기기 복구용이다. 코드+비밀번호가 맞으면 ownerUid를
+//   현재 uid로 이전(claim)한다. 증명은 읽기 차단된 private/claim에만 쓴다.
+// - 미승인(검토 중·반려) 기사는 방 주인만 읽을 수 있다. 승인 기사만 공개다.
+// - 한계: 방 코드는 2~9 숫자 8자리(16,777,216가지)지만 방 문서 get이 열려 있어
+//   대입으로 찾을 수 있고, 코드를 알면 명단과 승인 기사를 읽을 수 있다.
+//   학생 이름만으로 본인 확인은 안 되고, 제출·방 생성·claim 시도에 횟수 제한이
+//   없다(익명 계정은 얼마든지 만들 수 있다). 비밀번호는 8자 이상을 강제하지만
+//   해시는 SHA-256 한 번이라, 약한 비밀번호는 온라인 대입에 취약하다.
+//   우리 학급 전용이라는 전제의 설계다.
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    function signedIn() {
+      return request.auth != null;
+    }
+    function roomData(code) {
+      return get(/databases/$(database)/documents/rooms/$(code)).data;
+    }
+    function isOwner(code) {
+      return signedIn() && roomData(code).get('ownerUid', '') == request.auth.uid;
+    }
     function teacherHashOf(code) {
       return get(/databases/$(database)/documents/rooms/$(code)/private/teacher).data.hash;
     }
-    function hasProof(code) {
-      return request.resource.data.get('teacherProof', '') == teacherHashOf(code);
-    }
-    // 앱이 쓰기 직후 증명 필드만 지우는 후속 업데이트
-    function onlyProofRemoved() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['teacherProof'])
-        && !('teacherProof' in request.resource.data);
+    function photoOk(d) {
+      return d.get('photo', '') is string
+        && (d.get('photo', '') == '' || d.get('photo', '').matches('data:image/.*'));
     }
     function validArticle(d) {
       return d.title is string && d.title.size() > 0 && d.title.size() <= 60
         && d.body is string && d.body.size() >= 10 && d.body.size() <= 5000
         && d.author is string && d.author.size() <= 20
         && d.get('photo', '').size() <= 750000
+        && photoOk(d)
         && !('teacherProof' in d);
     }
 
-    // 학급신문 방. 문서 ID가 곧 6자리 참여 코드다.
+    // 학급신문 방. 문서 ID가 곧 참여 코드다(새 방 8자리, 옛 방 6자리 유지).
     match /rooms/{code} {
+      // 코드로 방을 찾는 용도. 명단도 함께 읽힌다(위 한계 참고).
       allow get: if true;
       allow list: if false;
-      allow create: if code.matches('^[2-9]{6}$')
+      allow create: if code.matches('^[2-9]{8}$')
+        && signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 40
         && request.resource.data.size in ['A3', 'A4']
         && request.resource.data.students is list
         && request.resource.data.students.size() == 0
-        && request.resource.data.status == 'open';
-      allow update: if hasProof(code) || onlyProofRemoved();
-      allow delete: if resource.data.get('teacherProof', '') == teacherHashOf(code);
+        && request.resource.data.status == 'open'
+        && !('teacherProof' in request.resource.data);
+      allow update: if
+        // 주인 쓰기: ownerUid는 바꾸지 못하고 증명 필드도 실을 수 없다.
+        (isOwner(code)
+          && request.resource.data.get('ownerUid', '') == resource.data.get('ownerUid', '')
+          && !('teacherProof' in request.resource.data))
+        // claim: 새 기기에서 비밀번호가 맞으면 ownerUid만 현재 uid로 이전한다.
+        // 증명은 같은 배치의 private/claim(읽기 차단)에 실린 값을 대조한다.
+        || (signedIn()
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerUid'])
+          && getAfter(/databases/$(database)/documents/rooms/$(code)/private/claim).data.uid == request.auth.uid
+          && getAfter(/databases/$(database)/documents/rooms/$(code)/private/claim).data.proof == teacherHashOf(code));
+      allow delete: if isOwner(code);
 
       // 선생님 비밀번호 해시. 아무도 읽을 수 없고, 방 생성 직후 한 번만 쓸 수 있다.
-      // existsAfter: 방 문서와 이 문서를 한 배치(writeBatch)로 만들 수 있게 한다.
-      // (앱은 이 규칙 게시 전에도 순차 쓰기로 대체 동작한다.)
+      // existsAfter/getAfter: 방 문서와 한 배치(writeBatch)로 만들 수 있게 한다.
       match /private/teacher {
-        allow create: if existsAfter(/databases/$(database)/documents/rooms/$(code))
+        allow create: if signedIn()
+          && existsAfter(/databases/$(database)/documents/rooms/$(code))
+          && getAfter(/databases/$(database)/documents/rooms/$(code)).data.ownerUid == request.auth.uid
           && request.resource.data.hash is string
           && request.resource.data.hash.size() == 64;
         allow read, update, delete: if false;
       }
 
+      // claim 증명. 비밀번호 해시가 맞는 쓰기만 허용하고 아무도 읽을 수 없다.
+      match /private/claim {
+        allow create, update: if signedIn()
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.proof == teacherHashOf(code);
+        allow read, delete: if false;
+      }
+
       match /articles/{articleId} {
-        allow get, list: if true;
-        // 학생 제출: 검토 중 상태로만, 명단에 있는 이름으로만
+        // 승인 기사만 공개. 검토 중·반려는 방 주인만 읽는다.
+        allow get, list: if resource.data.status == 'approved' || isOwner(code);
+        // 학생 제출: 익명 로그인 후, 검토 중 상태로만, 명단에 있는 이름으로만
         // (명단이 비어 있으면 이름 직접 입력 허용)
-        allow create: if request.resource.data.status == 'pending'
+        allow create: if signedIn()
+          && request.resource.data.status == 'pending'
           && validArticle(request.resource.data)
           && (
-            get(/databases/$(database)/documents/rooms/$(code)).data.students.size() == 0
-            || request.resource.data.author in
-               get(/databases/$(database)/documents/rooms/$(code)).data.students
+            roomData(code).students.size() == 0
+            || request.resource.data.author in roomData(code).students
           );
-        allow update: if hasProof(code) || onlyProofRemoved();
-        allow delete: if resource.data.get('teacherProof', '') == teacherHashOf(code);
+        allow update: if isOwner(code)
+          && photoOk(request.resource.data)
+          && !('teacherProof' in request.resource.data);
+        allow delete: if isOwner(code);
       }
     }
 
