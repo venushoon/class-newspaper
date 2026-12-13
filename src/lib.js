@@ -104,13 +104,13 @@ function articleHeight(a, kind, spec) {
     return 26 + linesOf(a.title, spec.leadTitleCpl) * 45
       + (a.subtitle ? 30 : 0) + 28
       + (a.photo ? spec.leadPhoto + (a.photoCaption ? 26 : 0) : 0)
-      + linesOf(a.body, spec.leadCpl) * spec.lh + 40;
+      + linesOf(a.body, spec.leadCpl) * spec.lh + 96; // 인용구 포함
   }
   if (kind === 'general') {
     return 26 + linesOf(a.title, spec.genTitleCpl) * 29
       + (a.subtitle ? 26 : 0) + 26
       + (a.photo ? spec.genPhoto + (a.photoCaption ? 24 : 0) : 0)
-      + linesOf(a.body, spec.genCpl) * spec.lh + 22;
+      + linesOf(a.body, spec.genCpl) * spec.lh + 78; // 인용구 포함
   }
   return linesOf(a.title, spec.shortTitleCpl) * 22
     + linesOf(a.body, spec.shortCpl) * spec.lh + 30;
