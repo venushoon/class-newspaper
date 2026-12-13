@@ -85,6 +85,10 @@ ${body}`;
 // 머리기사는 전체 너비, 일반 기사는 2단, 짧은 소식은 3단으로 흐르므로
 // 일반 기사는 높이의 1/2, 짧은 소식은 1/3만큼 면을 차지하는 것으로 본다.
 const PAGE_SPEC = {
+  // A2는 대판 비율로 짜서 한 면에 기사가 더 많이 들어간다.
+  A2: { pageH: 2138, masthead: 235, smallHeader: 88, footer: 60, lh: 29,
+        leadCpl: 92, genCpl: 45, shortCpl: 29, leadTitleCpl: 36, genTitleCpl: 22, shortTitleCpl: 19,
+        leadPhoto: 460, genPhoto: 370 },
   A3: { pageH: 1512, masthead: 175, smallHeader: 66, footer: 46, lh: 27,
         leadCpl: 66, genCpl: 32, shortCpl: 21, leadTitleCpl: 26, genTitleCpl: 16, shortTitleCpl: 14,
         leadPhoto: 330, genPhoto: 270 },
