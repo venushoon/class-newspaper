@@ -383,6 +383,7 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   const [archive, setArchive] = useState(null); // null | 'all' | 호수 문자열
   const [archiveSize, setArchiveSize] = useState(null);
   const [includeCurrent, setIncludeCurrent] = useState(true);
+  const [editIssue, setEditIssue] = useState(null); // null=현재 호, 문자열=지난호 편집 중
   const loggedIn = Boolean(room && proof);
 
   useEffect(() => {
@@ -427,11 +428,18 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   const roomRef = doc(db, 'rooms', room.code);
   const artRef = (id) => doc(db, 'rooms', room.code, 'articles', id);
   const currentIssue = String(room.issue);
+  const isPastEdit = editIssue !== null && editIssue !== currentIssue;
+  const visibleIssue = isPastEdit ? editIssue : currentIssue;
+  const visibleArticles = articles.filter((a) => issueOf(a, room) === visibleIssue);
   const currentArticles = articles.filter((a) => issueOf(a, room) === currentIssue);
   const counts = {
-    pending: currentArticles.filter((a) => a.status === 'pending').length,
-    approved: currentArticles.filter((a) => a.status === 'approved').length,
-    rejected: currentArticles.filter((a) => a.status === 'rejected').length,
+    pending: visibleArticles.filter((a) => a.status === 'pending').length,
+    approved: visibleArticles.filter((a) => a.status === 'approved').length,
+    rejected: visibleArticles.filter((a) => a.status === 'rejected').length,
+  };
+  const openIssueEdit = (issue) => {
+    setEditing(null); setPolish(null); setArchive(null);
+    setEditIssue(String(issue) === currentIssue ? null : String(issue));
   };
   const publishedIssues = [...(room.publishedIssues || [])]
     .sort((x, y) => Number(x.issue) - Number(y.issue));
@@ -444,9 +452,9 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   };
 
   const move = async (idx, dir) => {
-    const other = currentArticles[idx + dir];
+    const other = visibleArticles[idx + dir];
     if (!other) return;
-    const a = currentArticles[idx];
+    const a = visibleArticles[idx];
     try {
       await teacherUpdate(artRef(a.id), { order: other.order }, proof);
       await teacherUpdate(artRef(other.id), { order: a.order }, proof);
@@ -512,8 +520,9 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   // 현재 호를 발행 기록으로 남기고 다음 호를 시작한다. 코드·명단은 그대로.
   const publishNext = async () => {
     const nextIssue = String(Number(currentIssue) + 1);
-    const warn = counts.pending > 0
-      ? `\n검토 중 기사 ${counts.pending}건은 제${currentIssue}호에 남고 다음 호 지면에는 나오지 않아요.`
+    const currentPending = currentArticles.filter((a) => a.status === 'pending').length;
+    const warn = currentPending > 0
+      ? `\n검토 중 기사 ${currentPending}건은 제${currentIssue}호에 남고 다음 호 지면에는 나오지 않아요.`
       : '';
     if (!confirm(`제${currentIssue}호를 발행하고 제${nextIssue}호를 시작할까요?${warn}`)) return;
     setBusy(true);
@@ -579,6 +588,9 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
       <main>
         <div className="row no-print preview-tools archive-tools">
           <button onClick={() => setArchive(null)}>편집 화면으로 돌아가기</button>
+          {archive !== 'all' && (
+            <button onClick={() => openIssueEdit(archive)}>제{archive}호 편집하기</button>
+          )}
           <label>지면 크기
             <select value={size} onChange={(e) => setArchiveSize(e.target.value)}>
               <option value="A3">A3 벽신문</option>
@@ -609,16 +621,23 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   return (
     <main className="teacher-layout">
       <section className="card review-card">
+        {isPastEdit && (
+          <div className="past-edit-banner" role="status">
+            <strong>제{visibleIssue}호 편집 중 (지난호)</strong>
+            <span>발행된 신문을 고치고 있어요. 학생 제출은 제{currentIssue}호로 계속 받아요.</span>
+            <button onClick={() => openIssueEdit(currentIssue)}>제{currentIssue}호로 돌아가기</button>
+          </div>
+        )}
         <div className="review-head">
-          <h2>제{currentIssue}호 제출 기사 검토</h2>
+          <h2>{isPastEdit ? `제${visibleIssue}호 기사 편집` : `제${currentIssue}호 제출 기사 검토`}</h2>
           <div className="count-chips">
             <span className="count-chip pending">검토 중 <strong>{counts.pending}</strong></span>
             <span className="count-chip approved">승인 <strong>{counts.approved}</strong></span>
             <span className="count-chip rejected">반려 <strong>{counts.rejected}</strong></span>
           </div>
         </div>
-        {currentArticles.length === 0 && <p className="hint">제{currentIssue}호에 아직 제출된 기사가 없어요. 참여 코드 <strong>{room.code}</strong>를 학생들에게 알려 주세요.</p>}
-        {currentArticles.map((a, i) => (
+        {visibleArticles.length === 0 && <p className="hint">{isPastEdit ? `제${visibleIssue}호에 기사가 없어요.` : <>제{currentIssue}호에 아직 제출된 기사가 없어요. 참여 코드 <strong>{room.code}</strong>를 학생들에게 알려 주세요.</>}</p>}
+        {visibleArticles.map((a, i) => (
           <article key={a.id} className={`article-row ${a.status}`}>
             <div className="article-head">
               <span className={`badge ${a.status}`}>
@@ -667,7 +686,9 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
             )}
           </article>
         ))}
-        <button className="primary big" onClick={goPreview}>지면 미리보기 · 인쇄</button>
+        {isPastEdit
+          ? <button className="primary big" onClick={() => setArchive(visibleIssue)}>제{visibleIssue}호 지면 보기 · 인쇄</button>
+          : <button className="primary big" onClick={goPreview}>지면 미리보기 · 인쇄</button>}
       </section>
 
       <aside className="teacher-side">
@@ -714,9 +735,10 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
         <section className="card side-card archive-card">
           <h3>발행과 지난 신문</h3>
           <p className="hint">지금은 제{currentIssue}호를 만드는 중이에요. 발행하면 참여 코드와 명단은 그대로 두고 다음 호가 시작돼요.</p>
-          <button className="primary publish-btn" disabled={busy} onClick={publishNext}>
+          <button className="primary publish-btn" disabled={busy || isPastEdit} onClick={publishNext}>
             제{currentIssue}호 발행하고 다음 호 시작
           </button>
+          {isPastEdit && <p className="hint">지난호 편집 중에는 발행할 수 없어요. 제{currentIssue}호로 돌아간 뒤 발행해 주세요.</p>}
           {publishedIssues.length === 0
             ? <p className="hint">아직 발행한 신문이 없어요. 첫 호를 발행하면 여기에 지난 신문이 쌓여요.</p>
             : (
@@ -725,6 +747,10 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
                   <li key={r.issue}>
                     <button onClick={() => setArchive(String(r.issue))}>
                       제{r.issue}호 보기
+                    </button>
+                    <button className={isPastEdit && visibleIssue === String(r.issue) ? 'primary' : ''}
+                      onClick={() => openIssueEdit(r.issue)}>
+                      {isPastEdit && visibleIssue === String(r.issue) ? '편집 중' : '편집'}
                     </button>
                     <span className="hint">{r.date} · 기사 {approvedCountOf(r.issue)}건</span>
                   </li>
