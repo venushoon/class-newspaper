@@ -76,15 +76,21 @@ function urlParam(name) {
 }
 const roomLink = (kind, code) =>
   `${window.location.origin}${window.location.pathname}?${kind}=${code}`;
-// 인용구: 직접 입력이 있으면 그걸, 없으면 본문 첫 문장에서 자동 발췌한다.
+// 인용구는 선택 옵션이다. "인용구 넣기"를 체크(useQuote=true)했을 때만
+// 입력란·미리보기·지면에 나오고, 자동 발췌도 그때만 한다.
+// 옛 기사(useQuote 없음)는 직접 입력한 인용구만 보여 주고 자동 발췌는 하지 않는다.
 const quoteOf = (a) => {
   const q = textOf(a?.quote).trim();
+  if (a?.useQuote === false) return '';
   if (q) return q.slice(0, 120);
+  if (a?.useQuote !== true) return '';
   const body = textOf(a?.body).trim();
   if (!body) return '';
   const first = body.split(/(?<=[.!?。])\s+/)[0].trim();
   return first.length > 60 ? `${first.slice(0, 60).trim()}…` : first;
 };
+const useQuoteOf = (a) => a?.useQuote === true
+  || (a?.useQuote === undefined && textOf(a?.quote).trim() !== '');
 // 호수 입력 검증: 1~999 숫자만 허용한다(NaN호 방지).
 const validIssueInput = (v) => /^[1-9]\d{0,2}$/.test(String(v ?? '').trim());
 // 학생 화면 오류는 원시 메시지 대신 조치 문구로 보여 준다.
@@ -187,7 +193,7 @@ function GoogleButton({ busy, onClick }) {
 // 막혀 있어 실패하는데, 그때는 이 브라우저가 기억한 방으로 폴백한다.
 // 방 카드에서 발행 목록(현재 호 + 발행 완료 호)을 보고, 방 정보 수정과
 // 잘못 만든 방 삭제까지 할 수 있다. 참여 코드(문서 ID)는 바꾸지 않는다.
-function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
+function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) {
   const [rooms, setRooms] = useState(null); // null=불러오는 중
   const [listError, setListError] = useState('');
   const [busyCode, setBusyCode] = useState('');
@@ -341,15 +347,16 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
       {rooms === null && <p className="hint">내 방을 불러오는 중이에요…</p>}
       {listError && <p className="hint">{listError}</p>}
       {rooms !== null && !listError && rooms.length === 0 && (
-        <p className="hint">아직 만든 방이 없어요. 아래에서 새 신문 방을 만들어 주세요.</p>
+        <p className="hint">아직 만든 방이 없어요. 시작 화면에서 새 신문 방을 만들어 주세요.</p>
       )}
       {(rooms || []).map((r) => {
         const published = publishedOf(r);
         const busy = busyCode === r.code;
         return (
-          <div key={r.code} className="my-room-card">
+          <div key={r.code} className={`my-room-card${r.code === currentCode ? ' current' : ''}`}>
             <div className="my-room-head">
               <strong>{r.name}</strong>
+              {r.code === currentCode && <span className="badge approved">지금 편집 중</span>}
               <span className="my-room-meta">
                 참여 코드 {r.code} · {r.size || 'A3'} · 학생 {studentsOf(r).length}명
               </span>
@@ -370,8 +377,10 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted }) {
                 ))}
             </div>
             <div className="my-room-actions">
-              <button type="button" className="primary" disabled={busy}
-                onClick={() => onEnter(r.code, r)}>편집실 열기</button>
+              <button type="button" className="primary" disabled={busy || r.code === currentCode}
+                onClick={() => onEnter(r.code, r)}>
+                {r.code === currentCode ? '지금 이 방' : currentCode ? '이 방으로 전환' : '편집실 열기'}
+              </button>
               <button type="button" disabled={busy}
                 onClick={() => (editingCode === r.code
                   ? (setEditingCode(''), setEditForm(null)) : startEdit(r))}>
@@ -572,7 +581,7 @@ export default function App() {
             setView('write');
           }}
           showToast={showToast}
-          onRoomDeleted={handleRoomDeleted}
+          onOpenTeacher={() => setView('teacher')}
         />
       )}
       {view === 'write' && room && (
@@ -611,7 +620,7 @@ export default function App() {
 }
 
 /* ---------------- 시작 화면 ---------------- */
-function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, onRoomDeleted }) {
+function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, onOpenTeacher }) {
   const [form, setForm] = useState({
     name: '우리반 신문', issue: '1', date: todaySeoul(), size: 'A3',
   });
@@ -729,7 +738,10 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
               <span>{authUser.displayName || '선생님'} · {authUser.email}</span>
               <button type="button" disabled={busy} onClick={googleLogout}>로그아웃</button>
             </div>
-            <MyRooms authUser={authUser} showToast={showToast} onEnter={onRoomReady} onDeleted={onRoomDeleted} />
+            <button className="primary big" disabled={busy} onClick={onOpenTeacher}>
+              편집실 열기
+            </button>
+            <p className="hint">만든 방 목록·전환·수정·삭제는 편집실 왼쪽 "내 방" 메뉴에 있어요.</p>
             <h3>새 신문 방 만들기</h3>
             <label>신문 이름<input value={form.name} onChange={set('name')} /></label>
             <div className="row">
@@ -802,6 +814,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
   const [photo, setPhoto] = useState('');
   const [photoCaption, setPhotoCaption] = useState('');
   const [quote, setQuote] = useState('');
+  const [useQuote, setUseQuote] = useState(false); // 기본 해제: 의도적으로 켜야 실린다
   const [busy, setBusy] = useState(false);
   const [issueNotice, setIssueNotice] = useState('');
   const seenIssueRef = useRef(String(room.issue));
@@ -874,7 +887,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
       }
       const payload = {
         type, title: title.trim(), subtitle: subtitle.trim(), body: body.trim(),
-        quote: quote.trim().slice(0, 120),
+        useQuote, quote: useQuote ? quote.trim().slice(0, 120) : '',
         photo, photoCaption: photoCaption.trim(),
         author: (studentName || '이름 없음').trim().slice(0, 20),
         status: 'pending', issue: freshIssue, order: Date.now(), createdAt: serverTimestamp(),
@@ -883,12 +896,15 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
         await addDoc(collection(db, 'rooms', room.code, 'articles'), payload);
       } catch (e) {
         // 규칙 재게시 전에는 인용구 필드가 거부될 수 있어, 그때만 빼고 다시 낸다.
-        if (e?.code !== 'permission-denied' || !payload.quote) throw e;
-        const { quote: _dropped, ...withoutQuote } = payload;
+        if (e?.code !== 'permission-denied') throw e;
+        const { quote: _dropped, useQuote: _droppedUse, ...withoutQuote } = payload;
         await addDoc(collection(db, 'rooms', room.code, 'articles'), withoutQuote);
-        showToast('기사는 제출됐어요. 인용구는 선생님이 규칙을 게시한 뒤부터 저장돼요.');
+        if (payload.useQuote) {
+          showToast('기사는 제출됐어요. 인용구는 선생님이 규칙을 게시한 뒤부터 저장돼요.');
+        }
       }
-      setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption(''); setQuote(''); setSix({});
+      setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption('');
+      setQuote(''); setUseQuote(false); setSix({});
       onSubmitted();
     } catch (e) {
       // 위에서 만든 안내 문구는 그대로, 그 외 오류는 친절한 문구로 바꾼다.
@@ -943,9 +959,16 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
           placeholder="눈에 띄는 제목을 써 보세요" maxLength={60} /></label>
         <label>부제<input value={subtitle} onChange={(e) => setSubtitle(e.target.value)}
           placeholder="제목을 설명하는 한 줄" maxLength={80} /></label>
-        <label>인용구 <span className="step-optional">선택 · 비워 두면 본문에서 자동으로 뽑아요</span>
-          <input value={quote} onChange={(e) => setQuote(e.target.value)}
-            placeholder="신문에 크게 실릴 한마디" maxLength={120} /></label>
+        <label className="check-row quote-check">
+          <input type="checkbox" checked={useQuote}
+            onChange={(e) => setUseQuote(e.target.checked)} />
+          인용구 넣기 <span className="step-optional">신문에 크게 실릴 한마디를 넣고 싶을 때만 켜요</span>
+        </label>
+        {useQuote && (
+          <label>인용구 <span className="step-optional">비워 두면 본문 첫 문장에서 자동으로 뽑아요</span>
+            <input value={quote} onChange={(e) => setQuote(e.target.value)}
+              placeholder="신문에 크게 실릴 한마디" maxLength={120} /></label>
+        )}
         <div className="row wrap">
           <span className="hint">문장 시작 도우미:</span>
           {SENTENCE_STARTERS.map((s) => (
@@ -991,8 +1014,8 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
                   {photoCaption.trim() && <figcaption>{photoCaption}</figcaption>}
                 </figure>
               )}
-              {quoteOf({ quote, body }) && (
-                <blockquote className="pull-quote">{quoteOf({ quote, body })}</blockquote>
+              {quoteOf({ quote, body, useQuote }) && (
+                <blockquote className="pull-quote">{quoteOf({ quote, body, useQuote })}</blockquote>
               )}
               {(body.trim() ? body.split(/\n+/) : ['본문을 쓰면 신문 기사 모양으로 여기에 나타나요.'])
                 .map((para, i) => <p key={i} className="body-text">{para}</p>)}
@@ -1024,7 +1047,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [archiveCounts, setArchiveCounts] = useState({}); // 호수 -> 승인 기사 수
   const [codeEntry, setCodeEntry] = useState('');
   const [statusFilter, setStatusFilter] = useState('all'); // all|pending|approved|rejected
-  const [tab, setTab] = useState('articles'); // articles|settings|invite
+  const [tab, setTab] = useState('articles'); // articles|settings|invite|archive|roster|ai|rooms
   const [settingsForm, setSettingsForm] = useState(null);
   const [qrUrl, setQrUrl] = useState('');
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
@@ -1195,6 +1218,16 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     setEditIssue(String(issue) === currentIssue ? null : String(issue));
   };
   const approvedCountOf = (issue) => archiveCounts[String(issue)] ?? '…';
+  // 내 방 메뉴에서 방 전환: 현재 방 상태를 새 방으로 바꾸고 편집 상태를 비운다.
+  // 발행한 호 칩으로 들어오면 그 호 지면을 바로 연다.
+  const switchRoom = (code, data, intent) => {
+    setEditing(null); setPolish(null); setEditIssue(null);
+    setStatusFilter('all'); setSettingsForm(null); setArticles([]);
+    setArchive(intent?.archiveIssue ? String(intent.archiveIssue) : null);
+    setTab('articles');
+    onLogin(code, data, intent);
+    if (code !== room.code) showToast(`'${data.name}' 방으로 전환했어요.`);
+  };
 
   const setStatus = async (a, status) => {
     try { await writeDoc(artRef(a.id), { status }); }
@@ -1330,7 +1363,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       await writeDoc(artRef(editing.id), {
         title: editing.title, subtitle: editing.subtitle, body: editing.body,
         photoCaption: editing.photoCaption || '',
-        quote: (editing.quote || '').trim().slice(0, 120),
+        useQuote: editing.useQuote === true,
+        quote: editing.useQuote ? (editing.quote || '').trim().slice(0, 120) : '',
         // 사진 크기: 수동값이면 저장, 자동이면 필드를 지워 자동 규칙을 따른다.
         photoSize: hasManualPhotoSize(editing)
           ? Math.round(Number(editing.photoSize)) : deleteField(),
@@ -1464,7 +1498,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       <aside className="teacher-menu no-print">
         <nav className="side-menu" role="tablist" aria-label="편집실 메뉴">
           {[['articles', '기사'], ['settings', '신문 설정'], ['invite', '참여 안내'],
-            ['archive', '지난 신문'], ['roster', '명단'], ['ai', 'AI 설정']].map(([key, label]) => (
+            ['archive', '지난 신문'], ['roster', '명단'], ['ai', 'AI 설정'],
+            ['rooms', '내 방']].map(([key, label]) => (
             <button key={key} type="button" role="tab" aria-selected={tab === key}
               className={tab === key ? 'on' : ''}
               onClick={() => (key === 'settings' ? openSettings() : setTab(key))}>
@@ -1532,7 +1567,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                 onClick={() => setEditing(editing?.id === a.id ? null : {
                   ...a, title: textOf(a.title), subtitle: textOf(a.subtitle),
                   body: textOf(a.body), photoCaption: textOf(a.photoCaption),
-                  quote: textOf(a.quote),
+                  quote: textOf(a.quote), useQuote: useQuoteOf(a),
                   photoSize: hasManualPhotoSize(a) ? Math.round(Number(a.photoSize)) : null,
                 })}>
                 {editing?.id === a.id ? '편집 닫기' : '편집'}
@@ -1560,9 +1595,16 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                   onChange={(e) => setEditing({ ...editing, title: e.target.value })} /></label>
                 <label>부제<input value={editing.subtitle || ''}
                   onChange={(e) => setEditing({ ...editing, subtitle: e.target.value })} /></label>
-                <label>인용구 (비워 두면 본문에서 자동 발췌)
-                  <input value={editing.quote || ''} maxLength={120}
-                    onChange={(e) => setEditing({ ...editing, quote: e.target.value })} /></label>
+                <label className="check-row quote-check">
+                  <input type="checkbox" checked={editing.useQuote === true}
+                    onChange={(e) => setEditing({ ...editing, useQuote: e.target.checked })} />
+                  인용구 넣기 <span className="step-optional">체크했을 때만 지면에 실려요</span>
+                </label>
+                {editing.useQuote && (
+                  <label>인용구 (비워 두면 본문 첫 문장에서 자동 발췌)
+                    <input value={editing.quote || ''} maxLength={120}
+                      onChange={(e) => setEditing({ ...editing, quote: e.target.value })} /></label>
+                )}
                 <label>본문<textarea rows={6} value={editing.body || ''}
                   onChange={(e) => setEditing({ ...editing, body: e.target.value })} /></label>
                 {typeof editing.photo === 'string' && editing.photo && (
@@ -1818,6 +1860,17 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             신문 보기 링크는 승인된 기사 지면만 보여 줘요. 학생이 코드 입력 없이 볼 수 있어요.
             선생님 편집실은 구글 로그인으로만 열리니, 따로 교사용 링크는 없어요.
           </p>
+        </main>
+      )}
+      {tab === 'rooms' && (
+        <main className="card rooms-card">
+          <h2>내 방</h2>
+          <p className="hint">
+            방을 골라 전환하거나, 방 정보를 고치거나, 잘못 만든 방을 지울 수 있어요.
+            새 방 만들기는 시작 화면에서 해요.
+          </p>
+          <MyRooms authUser={authUser} showToast={showToast} currentCode={room.code}
+            onEnter={switchRoom} onDeleted={onRoomDeleted} />
         </main>
       )}
       </div>
