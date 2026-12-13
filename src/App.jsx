@@ -61,7 +61,7 @@ export default function App() {
   if (!db) {
     return (
       <div className="page">
-        <header className="topbar"><h1>🗞️ 우리반 신문 만들기</h1></header>
+        <header className="topbar"><h1>우리반 신문 만들기</h1></header>
         <div className="card setup-card">
           <h2>Firebase 설정이 아직 없어요</h2>
           <p>{initError}</p>
@@ -79,7 +79,7 @@ export default function App() {
   return (
     <div className="page">
       <header className="topbar no-print">
-        <h1>🗞️ 우리반 신문 만들기</h1>
+        <h1>우리반 신문 만들기</h1>
         <nav>
           <button className={view === 'home' ? 'on' : ''} onClick={() => setView('home')}>시작</button>
           <button className={view === 'write' ? 'on' : ''} disabled={!room} onClick={() => setView('write')}>기사 쓰기</button>
@@ -177,9 +177,14 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
   };
 
   return (
-    <main className="grid2">
+    <>
+      <div className="home-hero">
+        <p className="hero-title">오늘 우리 반 소식을 신문으로 만들어요</p>
+        <p className="hero-sub">학생 기자가 기사를 쓰고, 선생님이 <strong>승인 도장</strong>을 찍으면 벽신문 지면이 완성돼요.</p>
+      </div>
+      <main className="grid2">
       <section className="card">
-        <h2>👩‍🏫 선생님 — 신문 방 만들기</h2>
+        <h2>선생님 — 신문 방 만들기</h2>
         <label>신문 이름<input value={form.name} onChange={set('name')} /></label>
         <div className="row">
           <label>호수<input value={form.issue} onChange={set('issue')} inputMode="numeric" /></label>
@@ -199,7 +204,7 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
       </section>
 
       <section className="card">
-        <h2>✏️ 학생 — 기자로 참여하기</h2>
+        <h2>학생 — 기자로 참여하기</h2>
         <label>참여 코드
           <div className="row">
             <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
@@ -229,6 +234,7 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
         )}
       </section>
     </main>
+    </>
   );
 }
 
@@ -293,7 +299,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted }) {
   return (
     <main className="write-layout">
       <section className="card">
-        <h2>✏️ 기사 쓰기 — {studentName} 기자</h2>
+        <h2>기사 쓰기 — {studentName} 기자</h2>
         <div className="row wrap">
           {ARTICLE_TYPES.map((t) => (
             <button key={t} className={type === t ? 'chip on' : 'chip'} onClick={() => setType(t)}>{t}</button>
@@ -387,7 +393,7 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   if (!loggedIn) {
     return (
       <main className="card narrow">
-        <h2>👩‍🏫 선생님 편집</h2>
+        <h2>선생님 편집</h2>
         <label>방 코드<input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
           inputMode="numeric" className="code-input" /></label>
         <label>비밀번호<input type="password" value={password}
@@ -486,10 +492,10 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
             <p className="body-preview">{a.body}</p>
             {a.photo && <img className="photo-thumb" src={a.photo} alt={a.photoCaption || '기사 사진'} />}
             <div className="row wrap">
-              {a.status !== 'approved' && <button onClick={() => setStatus(a, 'approved')}>✅ 승인</button>}
+              {a.status !== 'approved' && <button onClick={() => setStatus(a, 'approved')}>승인 도장 찍기</button>}
               {a.status !== 'rejected' && <button onClick={() => setStatus(a, 'rejected')}>반려</button>}
               <button onClick={() => setEditing({ ...a })}>수정</button>
-              <button disabled={busy} onClick={() => runPolish(a)}>✨ AI 다듬기</button>
+              <button disabled={busy} onClick={() => runPolish(a)}>AI 다듬기</button>
               <button onClick={() => move(i, -1)}>↑</button>
               <button onClick={() => move(i, 1)}>↓</button>
               <button className="danger" onClick={() => remove(a)}>삭제</button>
@@ -672,7 +678,7 @@ function Preview({ room }) {
 
           {headline && (
             <aside className="headline-corner">
-              <h3>📰 오늘의 헤드라인</h3>
+              <h3>오늘의 헤드라인</h3>
               {headline.map((h, i) => (
                 <div key={i} className="headline-item">
                   <strong>{h.title}</strong>
