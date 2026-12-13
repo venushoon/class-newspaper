@@ -11,6 +11,7 @@ import QRCode from 'qrcode';
 import {
   makeRoomCode, todaySeoul, compressPhoto,
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
+  photoSizeOf, hasManualPhotoSize, PHOTO_SIZE_MIN, PHOTO_SIZE_MAX,
 } from './lib.js';
 
 const ARTICLE_TYPES = ['학급 소식', '인터뷰', '자유 기사'];
@@ -473,6 +474,8 @@ export default function App() {
   const [toast, setToast] = useState('');
   // 방 목록에서 발행한 호를 눌러 들어오면 그 호 지면을 바로 연다.
   const [teacherIntent, setTeacherIntent] = useState(null); // {code, archiveIssue, nonce}
+  // 교사 승인 전 미리보기로 들어오면 검토 중 기사 포함 상태로 지면을 연다.
+  const [previewIntent, setPreviewIntent] = useState(null); // {includePending, nonce}
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
 
   // 로그인 상태를 구독한다. 처음에는 학생용 익명 세션을 만들고,
@@ -590,10 +593,16 @@ export default function App() {
           onRoomDeleted={handleRoomDeleted}
           onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
           showToast={showToast}
-          goPreview={() => setView('preview')}
+          goPreview={(opts) => {
+            setPreviewIntent({ includePending: Boolean(opts?.includePending), nonce: Date.now() });
+            setView('preview');
+          }}
         />
       )}
-      {view === 'preview' && room && <Preview room={room} />}
+      {view === 'preview' && room && (
+        <Preview key={previewIntent?.nonce || 'preview'} room={room} authUser={authUser}
+          initialIncludePending={Boolean(previewIntent?.includePending)} />
+      )}
       </ErrorBoundary>
 
       {toast && <div className="toast no-print">{toast}</div>}
@@ -976,7 +985,8 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
               {subtitle.trim() && <p className="lead-subtitle">{subtitle}</p>}
               <p className="byline">{studentName || '이름 없음'} 기자</p>
               {photo && (
-                <figure>
+                <figure className="article-photo"
+                  style={{ width: `${photoSizeOf({ body }, 'lead')}%` }}>
                   <img src={photo} alt={photoCaption || '기사 사진'} />
                   {photoCaption.trim() && <figcaption>{photoCaption}</figcaption>}
                 </figure>
@@ -1321,6 +1331,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         title: editing.title, subtitle: editing.subtitle, body: editing.body,
         photoCaption: editing.photoCaption || '',
         quote: (editing.quote || '').trim().slice(0, 120),
+        // 사진 크기: 수동값이면 저장, 자동이면 필드를 지워 자동 규칙을 따른다.
+        photoSize: hasManualPhotoSize(editing)
+          ? Math.round(Number(editing.photoSize)) : deleteField(),
       });
       setEditing(null);
       showToast('수정했어요.');
@@ -1520,6 +1533,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                   ...a, title: textOf(a.title), subtitle: textOf(a.subtitle),
                   body: textOf(a.body), photoCaption: textOf(a.photoCaption),
                   quote: textOf(a.quote),
+                  photoSize: hasManualPhotoSize(a) ? Math.round(Number(a.photoSize)) : null,
                 })}>
                 {editing?.id === a.id ? '편집 닫기' : '편집'}
               </button>
@@ -1551,6 +1565,43 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                     onChange={(e) => setEditing({ ...editing, quote: e.target.value })} /></label>
                 <label>본문<textarea rows={6} value={editing.body || ''}
                   onChange={(e) => setEditing({ ...editing, body: e.target.value })} /></label>
+                {typeof editing.photo === 'string' && editing.photo && (
+                  <div className="photo-size-box">
+                    <label>첨부 사진 설명
+                      <input value={editing.photoCaption || ''} maxLength={60}
+                        onChange={(e) => setEditing({ ...editing, photoCaption: e.target.value })} />
+                    </label>
+                    <div className="row wrap photo-size-head">
+                      <strong>사진 크기</strong>
+                      <span className="hint">
+                        {hasManualPhotoSize(editing)
+                          ? `수동 ${Math.round(Number(editing.photoSize))}%`
+                          : `자동 ${photoSizeOf(editing, 'general')}% (기사 길이에 따라 정해져요)`}
+                      </span>
+                      <button type="button" className={hasManualPhotoSize(editing) ? '' : 'primary'}
+                        aria-pressed={!hasManualPhotoSize(editing)}
+                        onClick={() => setEditing({ ...editing, photoSize: null })}>자동</button>
+                      {[50, 70, 85, 100].map((v) => (
+                        <button key={v} type="button"
+                          className={Number(editing.photoSize) === v ? 'primary' : ''}
+                          aria-pressed={Number(editing.photoSize) === v}
+                          onClick={() => setEditing({ ...editing, photoSize: v })}>
+                          {v === 50 ? '작게' : v === 70 ? '보통' : v === 85 ? '크게' : '가득'}
+                        </button>
+                      ))}
+                    </div>
+                    <input type="range" min={PHOTO_SIZE_MIN} max={PHOTO_SIZE_MAX} step={5}
+                      aria-label="사진 크기 퍼센트"
+                      value={photoSizeOf(editing, 'general')}
+                      onChange={(e) => setEditing({ ...editing, photoSize: Number(e.target.value) })} />
+                    <figure className="article-photo photo-size-preview"
+                      style={{ width: `${photoSizeOf(editing, 'general')}%` }}>
+                      <img src={editing.photo} alt={editing.photoCaption || '기사 사진'} />
+                      {editing.photoCaption?.trim() && <figcaption>{editing.photoCaption}</figcaption>}
+                    </figure>
+                    <p className="hint">지면에서는 이 비율로 실리고, 쪽 나눔 높이에도 반영돼요. 저장해야 적용돼요.</p>
+                  </div>
+                )}
                 <div className="row">
                   <button className="primary" onClick={saveEdit}>저장</button>
                   <button onClick={() => setEditing(null)}>취소</button>
@@ -1561,7 +1612,16 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         ))}
         {isPastEdit
           ? <button className="primary big" onClick={() => setArchive(visibleIssue)}>제{visibleIssue}호 지면 보기 · 인쇄</button>
-          : <button className="primary big" onClick={goPreview}>지면 미리보기 · 인쇄</button>}
+          : (
+            <div className="row wrap preview-entry">
+              <button className="primary big" onClick={() => goPreview()}>지면 미리보기 · 인쇄</button>
+              <button className="big pending-preview-btn"
+                onClick={() => goPreview({ includePending: true })}>
+                승인 전 기사 포함 미리보기{counts.pending > 0 ? ` (검토 중 ${counts.pending}건)` : ''}
+              </button>
+              <span className="hint">승인 도장을 찍기 전에 검토 중 기사가 지면에 어떻게 실릴지 봐요. 인쇄·PDF와 학생용 보기에는 승인 기사만 나가요.</span>
+            </div>
+          )}
       </section>
 
     </main>
@@ -1768,22 +1828,51 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
 
 
 /* ---------------- 지면 미리보기 · 인쇄 ---------------- */
-function Preview({ room }) {
+function Preview({ room, authUser, initialIncludePending = false }) {
   const [articles, setArticles] = useState([]);
   const [size, setSize] = useState(sizeOf(room.size));
+  // 승인 전 미리보기는 방 주인(선생님 구글 계정)만 켤 수 있다.
+  // 학생이 지면 보기로 들어오면 승인 기사만 보인다.
+  const isOwner = Boolean(authUser && !authUser.isAnonymous
+    && room.ownerUid && room.ownerUid === authUser.uid);
+  const [includePending, setIncludePending] = useState(initialIncludePending);
+  const [printApprovedOnly, setPrintApprovedOnly] = useState(false);
   useEffect(() => { setSize(sizeOf(room.size)); }, [room.size]);
+  const showPending = isOwner && includePending && !printApprovedOnly;
 
   useEffect(() => {
-    // 현재 호의 승인 기사만 읽는다. 발행 기록이 아직 없으면 issue 없는 옛 기사도
-    // 현재 호이므로 승인 기사 전체를 읽는다(전부 현재 호 기사다).
+    // 현재 호 기사만 읽는다. 발행 기록이 아직 없으면 issue 없는 옛 기사도
+    // 현재 호이므로 전체를 읽는다(전부 현재 호 기사다).
+    // 주인만 검토 중 기사까지 읽을 수 있고(규칙), 그 외에는 승인만 읽는다.
     const col = collection(db, 'rooms', room.code, 'articles');
-    const q = publishedOf(room).length === 0
-      ? query(col, where('status', '==', 'approved'))
-      : query(col, where('issue', '==', String(room.issue)),
-          where('status', '==', 'approved'));
+    const noPublished = publishedOf(room).length === 0;
+    const q = isOwner
+      ? (noPublished ? query(col) : query(col, where('issue', '==', String(room.issue))))
+      : (noPublished
+        ? query(col, where('status', '==', 'approved'))
+        : query(col, where('issue', '==', String(room.issue)),
+            where('status', '==', 'approved')));
     return onSnapshot(q, (snap) =>
       setArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder)));
-  }, [room.code, room.issue, publishedOf(room).length]);
+  }, [room.code, room.issue, isOwner, publishedOf(room).length]);
+
+  const approved = articles.filter((a) => a.status === 'approved');
+  const pending = articles.filter((a) => a.status === 'pending');
+  const shown = showPending ? [...approved, ...pending].sort(byOrder) : approved;
+
+  // 인쇄·PDF는 승인 기사만: 포함 미리보기 중이어도 승인만으로 바꿔 찍고 되돌린다.
+  // 브라우저 인쇄(Ctrl+P)로 바로 찍어도 검토 중 기사는 CSS로 숨긴다.
+  useEffect(() => {
+    if (!printApprovedOnly) return;
+    const restore = () => setPrintApprovedOnly(false);
+    window.addEventListener('afterprint', restore);
+    const t = setTimeout(() => window.print(), 60);
+    return () => { clearTimeout(t); window.removeEventListener('afterprint', restore); };
+  }, [printApprovedOnly]);
+  const printSheet = () => {
+    if (showPending) setPrintApprovedOnly(true);
+    else window.print();
+  };
 
   return (
     <main>
@@ -1795,12 +1884,23 @@ function Preview({ room }) {
             <option value="A4">A4</option>
           </select>
         </label>
-        <button className="primary" onClick={() => window.print()}>인쇄 · PDF 저장</button>
-        <span className="hint">인쇄 창에서 용지 크기를 {size}로 맞추고 'PDF로 저장'을 고르면 돼요.</span>
+        {isOwner && (
+          <button type="button" role="switch" aria-checked={includePending}
+            className={`pending-toggle${includePending ? ' on' : ''}`}
+            onClick={() => setIncludePending((v) => !v)}>
+            승인 전 기사 포함 미리보기{pending.length > 0 ? ` (검토 중 ${pending.length}건)` : ''}
+          </button>
+        )}
+        <button className="primary" onClick={printSheet}>인쇄 · PDF 저장</button>
+        <span className="hint">
+          {showPending
+            ? '검토 중 기사는 배지와 흐림으로 구분해요. 인쇄·PDF와 학생용 신문 보기에는 승인 기사만 나가요.'
+            : `승인된 기사만 보여요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장'을 고르면 돼요.`}
+        </span>
       </div>
       <style>{`@media print { @page { size: ${size} portrait; margin: 10mm; } }`}</style>
       <Sheet room={room} issue={String(room.issue)} date={room.date} size={size}
-        articles={articles} showCode />
+        articles={shown} showCode markPending={showPending} />
     </main>
   );
 }
@@ -1871,7 +1971,7 @@ function PublicView({ code }) {
    기사가 한 면을 넘으면 자동으로 2면, 3면으로 나뉜다.
    지면 스타일·컬러/흑백·언어·발행 정보는 방 설정(settingsOf)을 따른다. */
 const TYPE_EN = { '학급 소식': 'Class News', '인터뷰': 'Interview', '자유 기사': 'Feature' };
-function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false }) {
+function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false, markPending = false }) {
   const size = sizeOf(sizeProp || room.size);
   const settings = settingsOf(room);
   const en = settings.language === 'en';
@@ -1887,14 +1987,18 @@ function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false }
     : `${idx + 1}면${totalPages > 1 ? ` / 전체 ${totalPages}면` : ''}`);
   const byline = (author) => (en ? `By ${author}` : `${author} 기자`);
 
+  const pendingBadge = (a) => (markPending && a.status === 'pending'
+    ? <span className="pending-badge no-print">검토 중 · 승인 전</span> : null);
   const renderArticle = (a, kind) => (
-    <article key={a.id} className={kind === 'lead' ? 'lead-article' : 'general-article'}>
+    <article key={a.id}
+      className={`${kind === 'lead' ? 'lead-article' : 'general-article'}${markPending && a.status === 'pending' ? ' pending-article' : ''}`}>
       <span className="kicker">{en ? (TYPE_EN[a.type] || a.type) : a.type}</span>
+      {pendingBadge(a)}
       {kind === 'lead' ? <h2>{a.title}</h2> : <h3>{a.title}</h3>}
       {a.subtitle && <p className={kind === 'lead' ? 'lead-subtitle' : 'subtitle'}>{a.subtitle}</p>}
       <p className="byline">{byline(a.author)}</p>
       {a.photo && (
-        <figure>
+        <figure className="article-photo" style={{ width: `${photoSizeOf(a, kind)}%` }}>
           <img src={a.photo} alt={a.photoCaption || a.title} />
           {a.photoCaption && <figcaption>{a.photoCaption}</figcaption>}
         </figure>
@@ -1955,7 +2059,9 @@ function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false }
               <h3>{en ? 'Briefs' : '짧은 소식'}</h3>
               <div className="shorts-grid">
                 {page.shorts.map((a) => (
-                  <article key={a.id}>
+                  <article key={a.id}
+                    className={markPending && a.status === 'pending' ? 'pending-article' : ''}>
+                    {pendingBadge(a)}
                     <strong>{textOf(a.title, en ? 'Untitled' : '제목 없음')}</strong>
                     <p>{textOf(a.body)}</p>
                     <span className="byline">{byline(textOf(a.author, en ? 'Anonymous' : '이름 없음'))}</span>
