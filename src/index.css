@@ -691,3 +691,50 @@ button.big { white-space: normal; line-height: 1.3; overflow-wrap: break-word; }
   .count-chips { margin-left: 0; }
   .page-header strong { font-size: 18px; }
 }
+
+/* 내 방 카드: 발행 목록·방 정보 수정·삭제 (교사 편집실) */
+.my-room-card {
+  margin-top: 10px; padding: 14px 16px;
+  background: rgba(255, 253, 240, .08);
+  border: 1.5px solid rgba(255, 253, 240, .45); border-radius: 6px;
+  min-width: 0;
+}
+.my-room-head {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px;
+}
+.my-room-head strong { font-size: 18px; overflow-wrap: anywhere; min-width: 0; }
+.my-room-meta { font-size: 13px; opacity: .75; white-space: nowrap; }
+.my-room-current { margin: 6px 0 0; font-size: 14.5px; }
+.issue-list {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-top: 10px;
+}
+.issue-list-label { font-size: 13px; font-weight: 700; opacity: .85; white-space: nowrap; }
+.issue-list .hint { margin: 0; }
+.issue-chip {
+  padding: 4px 12px; font-size: 13.5px; white-space: nowrap;
+  background: rgba(255, 253, 240, .12); color: var(--chalk);
+  border-color: rgba(255, 253, 240, .5); box-shadow: none;
+}
+.issue-chip:hover:not(:disabled) {
+  background: var(--chalk); color: var(--ink); border-color: var(--ink);
+}
+.my-room-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.my-room-actions button { white-space: nowrap; padding: 7px 14px; font-size: 14px; }
+.my-room-actions .danger {
+  background: transparent; color: #ffb4a2; border-color: #ffb4a2; box-shadow: none;
+}
+.my-room-actions .danger:hover:not(:disabled) {
+  background: var(--stamp); color: #fff; border-color: var(--stamp);
+}
+.my-room-actions .danger:disabled { opacity: .45; }
+.room-edit-form, .room-delete-form {
+  margin-top: 12px; padding-top: 12px;
+  border-top: 1.5px dashed rgba(255, 253, 240, .35);
+}
+.room-edit-form label, .room-delete-form label { min-width: 0; }
+.room-edit-row { flex-wrap: wrap; }
+.room-edit-row > label { flex: 1 1 110px; min-width: 0; }
+.room-edit-row input, .room-edit-row select { width: 100%; min-width: 0; }
+.room-delete-form p { margin: 0 0 8px; font-size: 14.5px; overflow-wrap: anywhere; }
+.room-delete-form input { width: 100%; min-width: 0; }
