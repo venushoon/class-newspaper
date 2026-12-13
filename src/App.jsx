@@ -79,6 +79,72 @@ const roomLink = (kind, code, issue) =>
   + (issue != null && issue !== '' ? `&issue=${issue}` : '');
 // 학부모용 발행신문 링크(?view=코드&issue=호수): 발행한 호만 열린다.
 const parentLink = (code, issue) => roomLink('view', code, issue);
+// 가정통신문에 붙여넣을 학부모 안내 문구.
+const parentNoticeText = (room, rec) => {
+  const link = parentLink(room.code, rec.issue);
+  return `[${room.name} 제${rec.issue}호 발행 안내]\n`
+    + `학부모님, 우리 반 신문 제${rec.issue}호가 발행됐어요. `
+    + `아래 링크를 누르면 코드 입력 없이 신문을 보실 수 있어요.\n${link}`;
+};
+// 현재 호 발행 공통 흐름: 기사 탭·지면 미리보기·지난 신문 탭이 함께 쓴다.
+// 검토 중 기사 경고와 확인 창을 거치고, 발행 기록을 남긴 뒤 다음 호를 연다.
+// 취소·호수 오류면 null, 성공하면 { record, data }를 돌려준다.
+async function publishIssue(room, articles, showToast) {
+  const currentIssue = String(room.issue);
+  if (!validIssueInput(currentIssue) || Number(currentIssue) >= 999) {
+    showToast('현재 호수가 올바르지 않아요. 방 목록에서 방 정보의 호수를 1~998 숫자로 고쳐 주세요.');
+    return null;
+  }
+  const nextIssue = String(Number(currentIssue) + 1);
+  const pendingCount = articles.filter(
+    (a) => issueOf(a, room) === currentIssue && a.status === 'pending').length;
+  const warn = pendingCount > 0
+    ? `\n검토 중 기사 ${pendingCount}건은 제${currentIssue}호에 남고 다음 호 지면에는 나오지 않아요.`
+    : '';
+  if (!confirm(`제${currentIssue}호를 발행하고 제${nextIssue}호를 시작할까요?${warn}`)) return null;
+  const write = (ref, data) => updateDoc(ref, { ...data, teacherProof: deleteField() });
+  // issue 필드 없는 옛 기사를 현재 호로 귀속
+  for (const a of articles.filter((x) => x.issue == null)) {
+    await write(doc(db, 'rooms', room.code, 'articles', a.id), { issue: currentIssue });
+  }
+  const record = { issue: currentIssue, date: room.date };
+  const data = {
+    publishedIssues: [
+      ...publishedOf(room).filter((r) => String(r.issue) !== currentIssue), record,
+    ],
+    issue: nextIssue, date: todaySeoul(),
+  };
+  await write(doc(db, 'rooms', room.code), data);
+  return { record, data };
+}
+// 발행 직후 학부모 링크 복사 패널(발행한 화면에 그대로 띄운다).
+function PublishedLinkBox({ room, record, showToast, onClose }) {
+  const copyText = async (text, label) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`${label}을(를) 복사했어요.`);
+    } catch {
+      showToast(`복사에 실패했어요. 직접 복사해 주세요: ${text}`);
+    }
+  };
+  return (
+    <div className="published-link-box no-print" role="status">
+      <strong>제{record.issue}호 발행 완료</strong>
+      <p className="hint">학부모용 발행신문 링크예요. 코드 입력 없이 이 호만 열려요.</p>
+      <p className="link-box">{parentLink(room.code, record.issue)}</p>
+      <div className="row wrap">
+        <button className="primary"
+          onClick={() => copyText(parentLink(room.code, record.issue), `제${record.issue}호 학부모용 링크`)}>
+          학부모용 링크 복사
+        </button>
+        <button onClick={() => copyText(parentNoticeText(room, record), '가정통신문 안내 문구')}>
+          가정통신문 문구 복사
+        </button>
+        <button onClick={onClose}>닫기</button>
+      </div>
+    </div>
+  );
+}
 // 인용구는 선택 옵션이다. "인용구 넣기"를 체크(useQuote=true)했을 때만
 // 입력란·미리보기·지면에 나오고, 자동 발췌도 그때만 한다.
 // 옛 기사(useQuote 없음)는 직접 입력한 인용구만 보여 주고 자동 발췌는 하지 않는다.
@@ -615,6 +681,8 @@ export default function App() {
       )}
       {view === 'preview' && room && (
         <Preview key={previewIntent?.nonce || 'preview'} room={room} authUser={authUser}
+          showToast={showToast}
+          onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
           initialIncludePending={Boolean(previewIntent?.includePending)} />
       )}
       </ErrorBoundary>
@@ -1315,34 +1383,15 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   };
 
   // 현재 호를 발행 기록으로 남기고 다음 호를 시작한다. 코드·명단은 그대로.
+  // 기사 탭·지난 신문 탭의 발행 버튼이 같은 흐름(publishIssue)을 쓴다.
   const publishNext = async () => {
-    if (!validIssueInput(currentIssue) || Number(currentIssue) >= 999) {
-      showToast('현재 호수가 올바르지 않아요. 방 목록에서 방 정보의 호수를 1~998 숫자로 고쳐 주세요.');
-      return;
-    }
-    const nextIssue = String(Number(currentIssue) + 1);
-    const currentPending = currentArticles.filter((a) => a.status === 'pending').length;
-    const warn = currentPending > 0
-      ? `\n검토 중 기사 ${currentPending}건은 제${currentIssue}호에 남고 다음 호 지면에는 나오지 않아요.`
-      : '';
-    if (!confirm(`제${currentIssue}호를 발행하고 제${nextIssue}호를 시작할까요?${warn}`)) return;
     setBusy(true);
     try {
-      // issue 필드 없는 옛 기사를 현재 호로 귀속
-      for (const a of articles.filter((x) => x.issue == null)) {
-        await writeDoc(artRef(a.id), { issue: currentIssue });
-      }
-      const record = { issue: currentIssue, date: room.date };
-      const nextPublished = [
-        ...publishedIssues.filter((r) => String(r.issue) !== currentIssue), record,
-      ];
-      const data = {
-        publishedIssues: nextPublished, issue: nextIssue, date: todaySeoul(),
-      };
-      await writeDoc(roomRef, data);
-      onRoomChange(data);
-      setLastPublished(record);
-      showToast(`제${currentIssue}호를 발행했어요. 학부모용 링크를 복사해 보내세요.`);
+      const result = await publishIssue(room, articles, showToast);
+      if (!result) return;
+      onRoomChange(result.data);
+      setLastPublished(result.record);
+      showToast(`제${result.record.issue}호를 발행했어요. 학부모용 링크를 복사해 보내세요.`);
     } catch (e) { showToast(`발행 실패: ${e.message}`); }
     finally { setBusy(false); }
   };
@@ -1444,13 +1493,6 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     }
   };
   const copyLink = (kind, label) => copyText(roomLink(kind, room.code), `${label} 링크`);
-  // 가정통신문에 붙여넣을 학부모 안내 문구(최신 발행호 기준).
-  const parentNoticeText = (rec) => {
-    const link = parentLink(room.code, rec.issue);
-    return `[${room.name} 제${rec.issue}호 발행 안내]\n`
-      + `학부모님, 우리 반 신문 제${rec.issue}호가 발행됐어요. `
-      + `아래 링크를 누르면 코드 입력 없이 신문을 보실 수 있어요.\n${link}`;
-  };
   // 참여 안내 QR은 학생 참여 링크(?code=)로 클라이언트에서 만든다.
   useEffect(() => {
     if (!loggedIn || tab !== 'invite') return;
@@ -1678,6 +1720,27 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               <span className="hint">승인 도장을 찍기 전에 검토 중 기사가 지면에 어떻게 실릴지 봐요. 인쇄·PDF와 학생용 보기에는 승인 기사만 나가요.</span>
             </div>
           )}
+        {!isPastEdit && (
+          <div className="publish-panel">
+            <button className="primary big publish-btn"
+              disabled={busy || counts.approved === 0} onClick={publishNext}>
+              제{currentIssue}호 발행하고 다음 호 시작
+            </button>
+            <p className="hint">
+              {counts.approved === 0
+                ? '승인된 기사가 있어야 발행할 수 있어요. 기사에 승인 도장을 먼저 찍어 주세요.'
+                : `승인 기사 ${counts.approved}건이 제${currentIssue}호로 발행돼요.`
+                  + (counts.pending > 0
+                    ? ` 검토 중 ${counts.pending}건은 이 호에 남고 다음 호 지면에는 나오지 않아요.`
+                    : '')
+                  + ' 발행하면 학부모용 링크를 바로 복사할 수 있어요.'}
+            </p>
+            {lastPublished && (
+              <PublishedLinkBox room={room} record={lastPublished}
+                showToast={showToast} onClose={() => setLastPublished(null)} />
+            )}
+          </div>
+        )}
       </section>
 
     </main>
@@ -1728,26 +1791,18 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         <main className="teacher-panel"><section className="card side-card archive-card">
           <h3>발행과 지난 신문</h3>
           <p className="hint">지금은 제{currentIssue}호를 만드는 중이에요. 발행하면 참여 코드와 명단은 그대로 두고 다음 호가 시작돼요.</p>
-          <button className="primary publish-btn" disabled={busy || isPastEdit} onClick={publishNext}>
+          <button className="primary publish-btn"
+            disabled={busy || isPastEdit || counts.approved === 0} onClick={publishNext}>
             제{currentIssue}호 발행하고 다음 호 시작
           </button>
-          {isPastEdit && <p className="hint">지난호 편집 중에는 발행할 수 없어요. 제{currentIssue}호로 돌아간 뒤 발행해 주세요.</p>}
+          {isPastEdit
+            ? <p className="hint">지난호 편집 중에는 발행할 수 없어요. 제{currentIssue}호로 돌아간 뒤 발행해 주세요.</p>
+            : counts.approved === 0 && (
+              <p className="hint">승인된 기사가 있어야 발행할 수 있어요. 기사 탭에서 승인 도장을 먼저 찍어 주세요.</p>
+            )}
           {lastPublished && (
-            <div className="published-link-box" role="status">
-              <strong>제{lastPublished.issue}호 발행 완료</strong>
-              <p className="hint">학부모용 발행신문 링크예요. 코드 입력 없이 이 호만 열려요.</p>
-              <p className="link-box">{parentLink(room.code, lastPublished.issue)}</p>
-              <div className="row wrap">
-                <button className="primary"
-                  onClick={() => copyText(parentLink(room.code, lastPublished.issue), `제${lastPublished.issue}호 학부모용 링크`)}>
-                  학부모용 링크 복사
-                </button>
-                <button onClick={() => copyText(parentNoticeText(lastPublished), '가정통신문 안내 문구')}>
-                  가정통신문 문구 복사
-                </button>
-                <button onClick={() => setLastPublished(null)}>닫기</button>
-              </div>
-            </div>
+            <PublishedLinkBox room={room} record={lastPublished}
+              showToast={showToast} onClose={() => setLastPublished(null)} />
           )}
           {publishedIssues.length === 0
             ? <p className="hint">아직 발행한 신문이 없어요. 첫 호를 발행하면 여기에 지난 신문이 쌓여요.</p>
@@ -1901,12 +1956,12 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                     제{rec.issue}호 링크 복사
                   </button>
                   {i === 0 && (
-                    <button onClick={() => copyText(parentNoticeText(rec), '가정통신문 안내 문구')}>
+                    <button onClick={() => copyText(parentNoticeText(room, rec), '가정통신문 안내 문구')}>
                       가정통신문 문구 복사
                     </button>
                   )}
                 </div>
-                {i === 0 && <p className="notice-preview">{parentNoticeText(rec)}</p>}
+                {i === 0 && <p className="notice-preview">{parentNoticeText(room, rec)}</p>}
               </div>
             ))}
           <p className="hint">
@@ -1933,7 +1988,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
 
 
 /* ---------------- 지면 미리보기 · 인쇄 ---------------- */
-function Preview({ room, authUser, initialIncludePending = false }) {
+function Preview({ room, authUser, showToast, onRoomChange, initialIncludePending = false }) {
   const [articles, setArticles] = useState([]);
   const [size, setSize] = useState(sizeOf(room.size));
   // 승인 전 미리보기는 방 주인(선생님 구글 계정)만 켤 수 있다.
@@ -1942,6 +1997,8 @@ function Preview({ room, authUser, initialIncludePending = false }) {
     && room.ownerUid && room.ownerUid === authUser.uid);
   const [includePending, setIncludePending] = useState(initialIncludePending);
   const [printApprovedOnly, setPrintApprovedOnly] = useState(false);
+  const [publishBusy, setPublishBusy] = useState(false);
+  const [lastPublished, setLastPublished] = useState(null); // 방금 발행한 호
   useEffect(() => { setSize(sizeOf(room.size)); }, [room.size]);
   const showPending = isOwner && includePending && !printApprovedOnly;
 
@@ -1979,6 +2036,21 @@ function Preview({ room, authUser, initialIncludePending = false }) {
     else window.print();
   };
 
+  // 지면을 확인한 자리에서 바로 발행한다(선생님만). 발행하면 다음 호가
+  // 열리고, 학부모 링크 복사 패널이 이 화면에 뜬다.
+  const publishNext = async () => {
+    setPublishBusy(true);
+    try {
+      const result = await publishIssue(room, articles, showToast);
+      if (!result) return;
+      onRoomChange(result.data);
+      setIncludePending(false);
+      setLastPublished(result.record);
+      showToast(`제${result.record.issue}호를 발행했어요. 학부모용 링크를 복사해 보내세요.`);
+    } catch (e) { showToast(`발행 실패: ${e.message}`); }
+    finally { setPublishBusy(false); }
+  };
+
   return (
     <main>
       <div className="row no-print preview-tools">
@@ -1997,12 +2069,24 @@ function Preview({ room, authUser, initialIncludePending = false }) {
           </button>
         )}
         <button className="primary" onClick={printSheet}>인쇄 · PDF 저장</button>
+        {isOwner && (
+          <button className="primary publish-preview-btn"
+            disabled={publishBusy || approved.length === 0} onClick={publishNext}>
+            제{room.issue}호 발행하고 다음 호 시작
+          </button>
+        )}
         <span className="hint">
-          {showPending
-            ? '검토 중 기사는 배지와 흐림으로 구분해요. 인쇄·PDF와 학생용 신문 보기에는 승인 기사만 나가요.'
-            : `승인된 기사만 보여요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장'을 고르면 돼요.`}
+          {isOwner && approved.length === 0
+            ? '승인된 기사가 있어야 발행할 수 있어요. 선생님 편집에서 승인 도장을 먼저 찍어 주세요.'
+            : showPending
+              ? '검토 중 기사는 배지와 흐림으로 구분해요. 인쇄·PDF와 학생용 신문 보기에는 승인 기사만 나가요.'
+              : `승인된 기사만 보여요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장'을 고르면 돼요.`}
         </span>
       </div>
+      {isOwner && lastPublished && (
+        <PublishedLinkBox room={room} record={lastPublished}
+          showToast={showToast} onClose={() => setLastPublished(null)} />
+      )}
       <style>{`@media print { @page { size: ${size} portrait; margin: 10mm; } }`}</style>
       <Sheet room={room} issue={String(room.issue)} date={room.date} size={size}
         articles={shown} showCode markPending={showPending} />
