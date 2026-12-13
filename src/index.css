@@ -1045,3 +1045,21 @@ button.big { white-space: normal; line-height: 1.3; overflow-wrap: break-word; }
   background: #fdf0ee; padding: 14px 16px; margin: 14px 0;
 }
 .link-box { overflow-wrap: anywhere; }
+
+/* 발행 버튼: 기사 탭 아래 패널과 지면 미리보기 도구줄에서 도장 빨강으로 눈에 띄게 */
+.publish-panel {
+  margin-top: 18px; padding-top: 18px;
+  border-top: 2.5px dashed var(--stamp);
+}
+.publish-panel .publish-btn {
+  background: var(--stamp); color: #fff; border-color: var(--stamp);
+  box-shadow: 3px 3px 0 rgba(0, 0, 0, .35);
+}
+.publish-panel .hint { margin: 10px 0 0; }
+.preview-tools .publish-preview-btn {
+  background: var(--stamp); color: #fff; border-color: var(--stamp);
+  box-shadow: 3px 3px 0 rgba(0, 0, 0, .35); white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .preview-tools .publish-preview-btn { flex: 1 1 100%; white-space: normal; }
+}
