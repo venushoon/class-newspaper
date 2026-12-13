@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
   onSnapshot, query, where, writeBatch, getCountFromServer,
-  deleteField, serverTimestamp,
+  serverTimestamp,
 } from 'firebase/firestore';
-import { db, initError, ensureAnonymousAuth } from './firebase.js';
+import {
+  db, initError, ensureAnonymousAuth, watchAuth, signInWithGoogle, signOutTeacher,
+} from './firebase.js';
 import {
   teacherHash, makeRoomCode, todaySeoul, compressPhoto,
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
@@ -34,9 +36,9 @@ const session = {
   set(k, v) { try { v ? sessionStorage.setItem(`cn-${k}`, v) : sessionStorage.removeItem(`cn-${k}`); } catch {} },
 };
 
-// 선생님 방 기억: 방 목록 조회가 규칙으로 막혀 있어, 코드 없이 입장하려면
-// 이 브라우저가 방 코드를 기억해야 한다. 방을 만들거나 선생님 로그인이
-// 성공하면 코드와 신문 이름을 localStorage에 최근 순으로 저장한다.
+// 선생님 방 기억: 규칙 재게시 전에는 내 방 목록 쿼리(rooms list)가 막혀 있어,
+// 그 구간 폴백으로 이 브라우저가 방 코드를 기억한다. 규칙 게시 후에는
+// 구글 로그인 uid로 내 방 목록을 직접 조회한다.
 const TEACHER_ROOMS_KEY = 'cn-teacher-rooms';
 function loadTeacherRooms() {
   try {
@@ -54,32 +56,177 @@ function rememberTeacherRoom(code, name) {
       JSON.stringify([{ code, name, lastUsed: Date.now() }, ...rest].slice(0, 10)));
   } catch {}
 }
-function forgetTeacherRoom(code) {
-  try {
-    localStorage.setItem(TEACHER_ROOMS_KEY,
-      JSON.stringify(loadTeacherRooms().filter((r) => r.code !== code)));
-  } catch {}
+// 구글 로그인 오류를 선생님이 바로 조치할 수 있는 문구로 바꾼다.
+function googleLoginError(e) {
+  switch (e?.code) {
+    case 'auth/operation-not-allowed':
+      return '아직 구글 로그인이 켜져 있지 않아요. Firebase 콘솔 → Authentication → 로그인 방법에서 Google을 활성화해 주세요.';
+    case 'auth/unauthorized-domain':
+      return '이 주소가 승인된 도메인에 없어요. Firebase 콘솔 → Authentication → 설정 → 승인된 도메인에 venushoon.github.io를 추가해 주세요.';
+    case 'auth/popup-blocked':
+      return '로그인 창이 막혔어요. 브라우저에서 팝업을 허용하고 다시 눌러 주세요. 모바일에서는 Chrome으로 열어 보세요.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return '로그인 창이 닫혔어요. 다시 눌러 구글 계정을 골라 주세요.';
+    case 'auth/network-request-failed':
+      return '연결이 불안정해요. 인터넷 연결을 확인하고 다시 시도해 주세요.';
+    default:
+      return `구글 로그인 실패: ${e?.message || e}`;
+  }
 }
 
-// 옛 방식 선생님 쓰기: 증명(비밀번호 해시)을 실어 보내고 곧바로 지운다.
-// 새 규칙 게시 후에는 ownerUid가 내 uid인 방에서 증명 없이 쓰므로 이 경로는
-// 규칙 게시 전 구간과, 아직 claim하지 않은 방에서만 쓰인다.
-async function teacherUpdate(ref, data, proof) {
-  await updateDoc(ref, { ...data, teacherProof: proof });
-  await updateDoc(ref, { teacherProof: deleteField() });
+function GoogleButton({ busy, onClick }) {
+  return (
+    <button type="button" className="google-btn" disabled={busy} onClick={onClick}>
+      <svg viewBox="0 0 48 48" aria-hidden="true">
+        <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/>
+        <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
+        <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/>
+        <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/>
+      </svg>
+      Google 계정으로 로그인
+    </button>
+  );
+}
+
+// 내 방 목록: 구글 uid(ownerUid)로 조회한다. 규칙 재게시 전에는 rooms list가
+// 막혀 있어 실패하는데, 그때는 이 브라우저가 기억한 방으로 폴백한다.
+function MyRooms({ authUser, showToast, onEnter }) {
+  const [rooms, setRooms] = useState(null); // null=불러오는 중
+  const [listError, setListError] = useState('');
+  const [busyCode, setBusyCode] = useState('');
+  const uid = authUser?.uid;
+
+  useEffect(() => {
+    if (!uid) return;
+    let alive = true;
+    getDocs(query(collection(db, 'rooms'), where('ownerUid', '==', uid)))
+      .then((snap) => {
+        if (!alive) return;
+        setRooms(snap.docs.map((d) => ({ code: d.id, ...d.data() }))
+          .sort((a, b) => String(b.createdAt?.seconds || 0).localeCompare(String(a.createdAt?.seconds || 0))));
+        setListError('');
+      })
+      .catch((e) => {
+        if (!alive) return;
+        setRooms([]);
+        setListError(e?.code === 'permission-denied'
+          ? '내 방 목록을 아직 불러올 수 없어요. 보안 규칙 재게시 전이라 그래요. 아래 기억한 방이나 방 코드로 입장해 주세요.'
+          : `내 방 목록 불러오기 실패: ${e.message}`);
+      });
+    return () => { alive = false; };
+  }, [uid]);
+
+  const enterByCode = async (code) => {
+    setBusyCode(code);
+    try {
+      const snap = await getDoc(doc(db, 'rooms', code));
+      if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); return; }
+      const data = snap.data();
+      if (data.ownerUid !== uid) {
+        showToast('이 방은 지금 구글 계정의 방이 아니에요. 기존 방 연결로 먼저 연결해 주세요.');
+        return;
+      }
+      onEnter(code, data);
+    } catch (e) { showToast(`방 입장 실패: ${e.message}`); }
+    finally { setBusyCode(''); }
+  };
+
+  const remembered = loadTeacherRooms().filter(
+    (r) => !(rooms || []).some((x) => x.code === r.code));
+  return (
+    <div className="my-rooms">
+      <h3>내 신문 방</h3>
+      {rooms === null && <p className="hint">내 방을 불러오는 중이에요…</p>}
+      {listError && <p className="hint">{listError}</p>}
+      {rooms !== null && !listError && rooms.length === 0 && (
+        <p className="hint">아직 만든 방이 없어요. 아래에서 새 신문 방을 만들어 주세요.</p>
+      )}
+      {(rooms || []).map((r) => (
+        <button key={r.code} type="button" className="my-room-pick"
+          disabled={busyCode === r.code} onClick={() => onEnter(r.code, r)}>
+          <strong>{r.name}</strong>
+          <span>제{r.issue}호 · 참여 코드 {r.code}</span>
+        </button>
+      ))}
+      {remembered.length > 0 && (
+        <>
+          <p className="hint">이 브라우저가 기억한 방</p>
+          {remembered.map((r) => (
+            <button key={r.code} type="button" className="my-room-pick"
+              disabled={busyCode === r.code} onClick={() => enterByCode(r.code)}>
+              <strong>{r.name}</strong>
+              <span>방 코드 {r.code}</span>
+            </button>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+// 기존 방 연결: 비밀번호 방식이던 옛 방을 구글 계정에 한 번만 연결한다.
+// 코드+비밀번호가 맞으면 ownerUid가 구글 uid로 이전(claim)되고,
+// 이후에는 비밀번호 없이 구글 로그인만으로 입장한다.
+function LinkExistingRoom({ authUser, showToast, onEnter }) {
+  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const link = async () => {
+    const c = code.trim();
+    if (![6, 8].includes(c.length) || !password) {
+      showToast('기존 방 코드와 선생님 비밀번호를 입력해 주세요.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const snap = await getDoc(doc(db, 'rooms', c));
+      if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); return; }
+      const data = snap.data();
+      if (data.ownerUid === authUser.uid) { onEnter(c, data); return; }
+      const hash = await teacherHash(password, c);
+      // 증명은 읽기 차단된 private/claim에만 쓰고, 방 문서에는 ownerUid만 바꾼다.
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'rooms', c, 'private', 'claim'), { uid: authUser.uid, proof: hash });
+      batch.update(doc(db, 'rooms', c), { ownerUid: authUser.uid });
+      await batch.commit();
+      showToast('기존 방을 구글 계정에 연결했어요. 이제 비밀번호 없이 입장해요.');
+      onEnter(c, { ...data, ownerUid: authUser.uid });
+    } catch (e) {
+      if (e?.code === 'permission-denied') showToast('비밀번호가 맞지 않아요.');
+      else if (e?.code === 'unavailable' || e?.code === 'deadline-exceeded') {
+        showToast('연결이 불안정해요. 인터넷 연결을 확인하고 다시 시도해 주세요.');
+      } else showToast(`방 연결 실패: ${e.message || e}`);
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <details className="link-room">
+      <summary>기존 방 연결 (비밀번호로 만들던 옛 방)</summary>
+      <p className="hint">옛 방 코드와 선생님 비밀번호를 한 번만 입력하면 이 구글 계정의 방이 돼요.</p>
+      <label>방 코드<input value={code} inputMode="numeric" className="code-input"
+        onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 8))} /></label>
+      <label>선생님 비밀번호<input type="password" value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        onKeyDown={(e) => e.key === 'Enter' && link()} /></label>
+      <button type="button" className="primary" disabled={busy} onClick={link}>구글 계정에 연결하기</button>
+    </details>
+  );
 }
 
 export default function App() {
   const [view, setView] = useState('home');
   const [room, setRoom] = useState(null); // {code, name, issue, date, size, students, status}
   const [studentName, setStudentName] = useState(session.get('student'));
-  const [proof, setProof] = useState(session.get('proof'));
-  const [uid, setUid] = useState(null);
+  const [authUser, setAuthUser] = useState(null);
   const [toast, setToast] = useState('');
+  const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
 
-  // 익명 로그인으로 uid를 확보한다. 콘솔에서 아직 켜지 않았으면 null로 두고
-  // 기존 비밀번호 증명 방식으로 동작한다.
-  useEffect(() => { ensureAnonymousAuth().then(setUid); }, []);
+  // 로그인 상태를 구독한다. 처음에는 학생용 익명 세션을 만들고,
+  // 선생님이 구글 로그인하면 그 계정으로 바뀐다.
+  useEffect(() => watchAuth(setAuthUser), []);
+  useEffect(() => { ensureAnonymousAuth(); }, []);
 
   const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3500); };
 
@@ -137,17 +284,20 @@ export default function App() {
           <button className={view === 'preview' ? 'on' : ''} disabled={!room} onClick={() => setView('preview')}>지면 보기</button>
         </nav>
         {room && <span className="room-chip">{room.name} 제{room.issue}호 · 코드 {room.code}</span>}
+        {isTeacherAccount && (
+          <span className="room-chip teacher-chip">
+            {authUser.displayName || authUser.email} 선생님
+          </span>
+        )}
       </header>
 
       {view === 'home' && (
         <Home
-          uid={uid}
-          onRoomReady={(code, data, isTeacher, hash) => {
+          authUser={authUser}
+          onRoomReady={(code, data) => {
             enterRoom(code, data);
-            if (isTeacher) {
-              rememberTeacherRoom(code, data.name);
-              setProof(hash); session.set('proof', hash); setView('teacher');
-            }
+            rememberTeacherRoom(code, data.name);
+            setView('teacher');
           }}
           onStudentReady={(code, data, name) => {
             enterRoom(code, data);
@@ -164,11 +314,10 @@ export default function App() {
       )}
       {view === 'teacher' && (
         <Teacher
-          room={room} proof={proof} uid={uid}
-          onLogout={() => { setProof(''); session.set('proof', ''); }}
-          onLogin={(code, data, hash) => {
+          room={room} authUser={authUser}
+          onLogin={(code, data) => {
             rememberTeacherRoom(code, data.name);
-            enterRoom(code, data); setProof(hash); session.set('proof', hash);
+            enterRoom(code, data);
           }}
           onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
           showToast={showToast}
@@ -183,82 +332,63 @@ export default function App() {
 }
 
 /* ---------------- 시작 화면 ---------------- */
-function Home({ uid, onRoomReady, onStudentReady, showToast }) {
+function Home({ authUser, onRoomReady, onStudentReady, showToast }) {
   const [form, setForm] = useState({
-    name: '우리반 신문', issue: '1', date: todaySeoul(), size: 'A3', password: '',
+    name: '우리반 신문', issue: '1', date: todaySeoul(), size: 'A3',
   });
   const [joinCode, setJoinCode] = useState(session.get('code'));
   const [joinRoom, setJoinRoom] = useState(null);
   const [joinName, setJoinName] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
+
+  const googleLogin = async () => {
+    setBusy(true);
+    try {
+      await signInWithGoogle();
+      showToast('구글 계정으로 로그인했어요.');
+    } catch (e) { showToast(googleLoginError(e)); }
+    finally { setBusy(false); }
+  };
+
+  const googleLogout = async () => {
+    setBusy(true);
+    try { await signOutTeacher(); showToast('로그아웃했어요.'); }
+    catch (e) { showToast(`로그아웃 실패: ${e.message}`); }
+    finally { setBusy(false); }
+  };
 
   const createRoom = async () => {
-    if (!form.name.trim() || form.password.length < 8) {
-      showToast('신문 이름과 8자 이상 비밀번호를 입력해 주세요.');
+    if (!isTeacherAccount) {
+      showToast('방 만들기는 선생님 구글 로그인 후에만 할 수 있어요.');
+      return;
+    }
+    if (!form.name.trim()) {
+      showToast('신문 이름을 입력해 주세요.');
       return;
     }
     setBusy(true);
     try {
-      const myUid = uid || await ensureAnonymousAuth();
-      // 새 방 코드는 8자리. 규칙 재게시 전에는 현재 규칙(6자리)에 막히므로,
-      // 그 경우에만 6자리로 대체해 앱이 깨지지 않게 하고 안내한다.
-      for (const length of [8, 6]) {
-        for (let attempt = 0; attempt < 5; attempt++) {
-          const code = makeRoomCode(length);
-          const roomRef = doc(db, 'rooms', code);
-          if ((await getDoc(roomRef)).exists()) continue;
-          const data = {
-            name: form.name.trim(), issue: form.issue || '1', date: form.date,
-            size: form.size, students: [], status: 'open', createdAt: serverTimestamp(),
-            ...(myUid ? { ownerUid: myUid } : {}),
-          };
-          const hash = await teacherHash(form.password, code);
-          const privateRef = doc(db, 'rooms', code, 'private', 'teacher');
-          let denied = false;
-          try {
-            // 방 문서와 비밀번호 해시를 한 배치로 써서, 한쪽만 남는 방이 생기지 않게 한다.
-            const batch = writeBatch(db);
-            batch.set(roomRef, data);
-            batch.set(privateRef, { hash });
-            await batch.commit();
-          } catch (batchErr) {
-            if (batchErr?.code !== 'permission-denied') throw batchErr;
-            if ((await getDoc(roomRef)).exists()) continue;
-            // 옛 규칙 구간: 순차 쓰기로 대체한다.
-            try {
-              await setDoc(roomRef, data);
-            } catch (e) {
-              if (e?.code === 'permission-denied') { denied = true; }
-              else throw e;
-            }
-            if (!denied) {
-              let lastErr = null;
-              for (let i = 0; i < 3; i++) {
-                try { await setDoc(privateRef, { hash }); lastErr = null; break; }
-                catch (e) {
-                  lastErr = e;
-                  await new Promise((r) => setTimeout(r, 600 * (i + 1)));
-                }
-              }
-              if (lastErr) {
-                try { await deleteDoc(roomRef); } catch {}
-                throw new Error(
-                  `선생님 비밀번호 저장에 실패했어요. 방 코드 ${code}는 쓰지 말고 다시 만들어 주세요. (${lastErr.message})`);
-              }
-            }
-          }
-          if (denied) break; // 이 길이는 현재 규칙이 막음 → 짧은 코드로 대체
-          showToast(length === 8
-            ? `방을 만들었어요. 참여 코드는 ${code}예요.`
-            : `방을 만들었어요. 참여 코드는 ${code}예요. (보안 규칙 게시 전이라 6자리로 만들었어요)`);
-          onRoomReady(code, data, true, hash);
-          return;
-        }
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const code = makeRoomCode(8);
+        const roomRef = doc(db, 'rooms', code);
+        if ((await getDoc(roomRef)).exists()) continue;
+        const data = {
+          name: form.name.trim(), issue: form.issue || '1', date: form.date,
+          size: form.size, students: [], status: 'open', createdAt: serverTimestamp(),
+          ownerUid: authUser.uid,
+        };
+        await setDoc(roomRef, data);
+        showToast(`방을 만들었어요. 참여 코드는 ${code}예요.`);
+        onRoomReady(code, data);
+        return;
       }
       showToast('방 코드 생성에 실패했어요. 다시 시도해 주세요.');
     } catch (e) {
-      showToast(`방 만들기 실패: ${e.message}`);
+      showToast(e?.code === 'permission-denied'
+        ? '방 만들기가 거부됐어요. 구글 로그인 상태와 보안 규칙 게시를 확인해 주세요.'
+        : `방 만들기 실패: ${e.message}`);
     } finally { setBusy(false); }
   };
 
@@ -283,23 +413,36 @@ function Home({ uid, onRoomReady, onStudentReady, showToast }) {
       <main className="grid2 home-roles">
       <section className="card role-teacher">
         <p className="role-tag">선생님용</p>
-        <h2>신문 방 만들기</h2>
-        <label>신문 이름<input value={form.name} onChange={set('name')} /></label>
-        <div className="row">
-          <label>호수<input value={form.issue} onChange={set('issue')} inputMode="numeric" /></label>
-          <label>날짜<input type="date" value={form.date} onChange={set('date')} /></label>
-          <label>지면 크기
-            <select value={form.size} onChange={set('size')}>
-              <option value="A3">A3 벽신문</option>
-              <option value="A4">A4</option>
-            </select>
-          </label>
-        </div>
-        <label>선생님 비밀번호 (편집 화면 잠금)
-          <input type="password" value={form.password} onChange={set('password')} placeholder="8자 이상" />
-        </label>
-        <button className="primary" disabled={busy} onClick={createRoom}>방 만들기</button>
-        <p className="hint">방을 만들면 8자리 참여 코드가 생겨요. 학생들에게 코드를 알려 주세요.</p>
+        <h2>편집실 열기</h2>
+        {!isTeacherAccount ? (
+          <>
+            <p className="hint">선생님은 구글 계정으로 로그인해요. 어느 기기에서든 로그인하면 내 신문 방이 바로 열리고, 비밀번호는 필요 없어요.</p>
+            <GoogleButton busy={busy} onClick={googleLogin} />
+          </>
+        ) : (
+          <>
+            <div className="account-row">
+              <span>{authUser.displayName || '선생님'} · {authUser.email}</span>
+              <button type="button" disabled={busy} onClick={googleLogout}>로그아웃</button>
+            </div>
+            <MyRooms authUser={authUser} showToast={showToast} onEnter={onRoomReady} />
+            <h3>새 신문 방 만들기</h3>
+            <label>신문 이름<input value={form.name} onChange={set('name')} /></label>
+            <div className="row">
+              <label>호수<input value={form.issue} onChange={set('issue')} inputMode="numeric" /></label>
+              <label>날짜<input type="date" value={form.date} onChange={set('date')} /></label>
+              <label>지면 크기
+                <select value={form.size} onChange={set('size')}>
+                  <option value="A3">A3 벽신문</option>
+                  <option value="A4">A4</option>
+                </select>
+              </label>
+            </div>
+            <button className="primary" disabled={busy} onClick={createRoom}>방 만들기</button>
+            <p className="hint">방을 만들면 8자리 참여 코드가 생겨요. 학생들에게 코드를 알려 주세요.</p>
+            <LinkExistingRoom authUser={authUser} showToast={showToast} onEnter={onRoomReady} />
+          </>
+        )}
       </section>
 
       <section className="card role-student">
@@ -487,14 +630,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
 }
 
 /* ---------------- 선생님 편집 ---------------- */
-function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast, goPreview }) {
-  const [code, setCode] = useState(room?.code || session.get('code'));
-  const [remembered, setRemembered] = useState(loadTeacherRooms);
-  const [selectedCode, setSelectedCode] = useState(
-    () => room?.code || loadTeacherRooms()[0]?.code || '');
-  const [manualEntry, setManualEntry] = useState(
-    () => !(room?.code || loadTeacherRooms().length));
-  const [password, setPassword] = useState('');
+function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview }) {
   const [articles, setArticles] = useState([]);
   const [studentsText, setStudentsText] = useState('');
   const [geminiKey, setGeminiKeyState] = useState(getGeminiKey());
@@ -510,7 +646,10 @@ function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast,
   const [archiveArticles, setArchiveArticles] = useState({}); // 호수 -> 승인 기사 배열
   const [archiveLoading, setArchiveLoading] = useState(false);
   const [archiveCounts, setArchiveCounts] = useState({}); // 호수 -> 승인 기사 수
-  const loggedIn = Boolean(room && proof);
+  const [codeEntry, setCodeEntry] = useState('');
+  const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
+  // 구글 계정이 이 방의 주인일 때만 편집 화면을 연다.
+  const loggedIn = Boolean(room && isTeacherAccount && room.ownerUid === authUser.uid);
 
   const currentIssue = room ? String(room.issue) : null;
   const isPastEdit = editIssue !== null && editIssue !== currentIssue;
@@ -577,23 +716,25 @@ function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast,
     return () => { alive = false; };
   }, [loggedIn, archive, includeCurrent, room?.code, currentIssue, publishedEmpty, publishedKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 기억한 방 목록. 지금 들어와 있는 방이 목록에 없으면 후보에 얹는다.
-  const candidates = room && !remembered.some((r) => r.code === room.code)
-    ? [{ code: room.code, name: room.name }, ...remembered]
-    : remembered;
-  const selectedRoom = candidates.find((r) => r.code === selectedCode) || candidates[0];
-  const forgetRoom = (codeToForget) => {
-    forgetTeacherRoom(codeToForget);
-    const rest = loadTeacherRooms();
-    setRemembered(rest);
-    const next = candidates.filter((r) => r.code !== codeToForget);
-    if (next.length) setSelectedCode(next[0].code);
-    else setManualEntry(true);
-    showToast('이 브라우저에서 방 기억을 지웠어요.');
+  const googleLogin = async () => {
+    setBusy(true);
+    try {
+      await signInWithGoogle();
+      showToast('구글 계정으로 로그인했어요.');
+    } catch (e) { showToast(googleLoginError(e)); }
+    finally { setBusy(false); }
   };
 
-  const login = async () => {
-    const c = manualEntry ? code.trim() : (selectedRoom?.code || '');
+  const googleLogout = async () => {
+    setBusy(true);
+    try { await signOutTeacher(); showToast('로그아웃했어요.'); }
+    catch (e) { showToast(`로그아웃 실패: ${e.message}`); }
+    finally { setBusy(false); }
+  };
+
+  // 방 코드로 입장(폴백): 내 방 목록을 못 불러올 때 코드로 직접 찾는다.
+  const enterByCode = async () => {
+    const c = codeEntry.trim();
     if (![6, 8].includes(c.length)) {
       showToast('방 코드를 입력해 주세요. (새 방 8자리, 옛 방 6자리)');
       return;
@@ -603,105 +744,45 @@ function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast,
       const snap = await getDoc(doc(db, 'rooms', c));
       if (!snap.exists()) { showToast('그 코드의 방이 없어요.'); return; }
       const data = snap.data();
-      const myUid = uid || await ensureAnonymousAuth();
-      // 이 기기의 uid가 이미 방 주인(ownerUid)이면 비밀번호 없이 들어간다.
-      // 비밀번호를 입력했으면 옛 규칙 구간 폴백용 증명 해시도 함께 챙긴다.
-      if (myUid && data.ownerUid === myUid) {
-        const hash = password ? await teacherHash(password, c) : '';
-        onLogin(c, data, hash);
-        showToast('선생님 편집 화면에 들어왔어요.');
+      if (data.ownerUid !== authUser.uid) {
+        showToast('이 방은 지금 구글 계정의 방이 아니에요. 기존 방 연결로 먼저 연결해 주세요.');
         return;
       }
-      if (!password) {
-        showToast('새 기기에서는 선생님 비밀번호를 입력해 주세요.');
-        return;
-      }
-      const hash = await teacherHash(password, c);
-      if (myUid) {
-        try {
-          // claim: 증명은 읽기 차단된 private/claim에만 쓰고, 방 문서에는
-          // ownerUid만 바꾼다. 구독 중인 학생 화면에 증명이 전달되지 않는다.
-          const batch = writeBatch(db);
-          batch.set(doc(db, 'rooms', c, 'private', 'claim'), { uid: myUid, proof: hash });
-          batch.update(doc(db, 'rooms', c), { ownerUid: myUid });
-          await batch.commit();
-          onLogin(c, { ...data, ownerUid: myUid }, hash);
-          showToast('선생님 편집 화면에 들어왔어요. 이 기기가 방 주인으로 등록됐어요.');
-          return;
-        } catch (e) {
-          if (e?.code !== 'permission-denied') throw e;
-          // 규칙 재게시 전이거나 비밀번호가 틀린 경우. 아래 옛 방식으로 확인한다.
-        }
-      }
-      // 옛 방식 검증: 증명을 실은 쓰기가 규칙을 통과하는지로 확인한다.
-      await teacherUpdate(doc(db, 'rooms', c), { teacherCheckAt: Date.now() }, hash);
-      onLogin(c, data, hash);
-      showToast('선생님 편집 화면에 들어왔어요.');
-    } catch (e) {
-      if (e?.code === 'permission-denied') showToast('비밀번호가 맞지 않아요.');
-      else if (e?.code === 'unavailable' || e?.code === 'deadline-exceeded') {
-        showToast('연결이 불안정해요. 인터넷 연결을 확인하고 다시 시도해 주세요.');
-      } else showToast(`로그인 실패: ${e.message || e}`);
-    } finally { setBusy(false); }
+      onLogin(c, data);
+    } catch (e) { showToast(`방 입장 실패: ${e.message}`); }
+    finally { setBusy(false); }
   };
 
   if (!loggedIn) {
-    const passwordField = (label) => (
-      <label>{label}<input type="password" value={password} autoFocus
-        onChange={(e) => setPassword(e.target.value)}
-        onKeyDown={(e) => e.key === 'Enter' && login()} /></label>
-    );
     return (
       <main className="card narrow teacher-login">
         <p className="role-tag">선생님용</p>
         <h2>편집실 열기</h2>
-        {!manualEntry && selectedRoom ? (
+        {!isTeacherAccount ? (
           <>
-            {candidates.length > 1 ? (
-              <ul className="remembered-rooms">
-                {candidates.map((r) => (
-                  <li key={r.code} className={r.code === selectedRoom.code ? 'on' : ''}>
-                    <button type="button" className="remembered-pick"
-                      onClick={() => setSelectedCode(r.code)}>
-                      <strong>{r.name}</strong>
-                      <span>방 코드 {r.code}</span>
-                    </button>
-                    {remembered.some((x) => x.code === r.code) && (
-                      <button type="button" className="remembered-forget"
-                        onClick={() => forgetRoom(r.code)}>기억 지우기</button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="remembered-single">
-                <strong>{selectedRoom.name}</strong>
-                <span>방 코드 {selectedRoom.code}</span>
-              </p>
-            )}
-            {passwordField(`${selectedRoom.name} 선생님 비밀번호`)}
-            <button className="primary" disabled={busy} onClick={login}>편집 화면 열기</button>
-            <p className="hint login-hint">이 기기에서 만든 방은 비밀번호 없이, 새 기기에서는 비밀번호를 입력해 들어와요.</p>
-            <div className="login-alt">
-              <button type="button" onClick={() => setManualEntry(true)}>다른 방 코드로 입장</button>
-              {candidates.length === 1
-                && remembered.some((x) => x.code === selectedRoom.code) && (
-                <button type="button" onClick={() => forgetRoom(selectedRoom.code)}>기억 지우기</button>
-              )}
-            </div>
+            <p className="hint login-hint">선생님은 구글 계정으로 로그인해요. 어느 기기에서든 로그인하면 내 신문 방이 바로 열려요.</p>
+            <GoogleButton busy={busy} onClick={googleLogin} />
           </>
         ) : (
           <>
-            <label>방 코드<input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
-              inputMode="numeric" className="code-input" /></label>
-            {passwordField('비밀번호')}
-            <button className="primary" disabled={busy} onClick={login}>편집 화면 열기</button>
-            <p className="hint login-hint">새 기기에서는 코드와 비밀번호를 한 번 입력하면 이 기기가 방 주인으로 등록돼요.</p>
-            {candidates.length > 0 && (
-              <div className="login-alt">
-                <button type="button" onClick={() => setManualEntry(false)}>기억한 방으로 돌아가기</button>
-              </div>
-            )}
+            <div className="account-row">
+              <span>{authUser.displayName || '선생님'} · {authUser.email}</span>
+              <button type="button" disabled={busy} onClick={googleLogout}>로그아웃</button>
+            </div>
+            <MyRooms authUser={authUser} showToast={showToast} onEnter={onLogin} />
+            <div className="code-entry">
+              <label>방 코드로 입장
+                <div className="row">
+                  <input value={codeEntry} inputMode="numeric" className="code-input"
+                    placeholder="참여 코드 숫자"
+                    onChange={(e) => setCodeEntry(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                    onKeyDown={(e) => e.key === 'Enter' && enterByCode()} />
+                  <button type="button" disabled={busy} onClick={enterByCode}>입장</button>
+                </div>
+              </label>
+            </div>
+            <LinkExistingRoom authUser={authUser} showToast={showToast} onEnter={onLogin} />
+            <p className="hint login-hint">새 방 만들기는 시작 화면에서 할 수 있어요.</p>
           </>
         )}
       </main>
@@ -710,16 +791,8 @@ function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast,
 
   const roomRef = doc(db, 'rooms', room.code);
   const artRef = (id) => doc(db, 'rooms', room.code, 'articles', id);
-  const isOwner = Boolean(uid && room.ownerUid === uid);
-  // 주인 uid면 증명 없이 쓴다(새 규칙). 규칙 게시 전 구간에서는 옛 규칙이
-  // 증명을 요구하므로, 거부되면 증명 방식으로 한 번 더 시도한다.
-  const writeDoc = async (ref, data) => {
-    if (isOwner) {
-      try { await updateDoc(ref, data); return; }
-      catch (e) { if (e?.code !== 'permission-denied' || !proof) throw e; }
-    }
-    await teacherUpdate(ref, data, proof);
-  };
+  // 주인(구글 uid)이므로 증명 없이 쓴다. 규칙이 ownerUid를 대조한다.
+  const writeDoc = async (ref, data) => { await updateDoc(ref, data); };
   const visibleArticles = articles.filter((a) => issueOf(a, room) === visibleIssue);
   const currentArticles = isPastEdit ? [] : visibleArticles;
   const counts = {
@@ -734,7 +807,7 @@ function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast,
   const approvedCountOf = (issue) => archiveCounts[String(issue)] ?? '…';
 
   const setStatus = async (a, status) => {
-    try { await writeDoc(artRef(a.id), { status }, proof); }
+    try { await writeDoc(artRef(a.id), { status }); }
     catch (e) { showToast(`변경 실패: ${e.message}`); }
   };
 
@@ -751,30 +824,23 @@ function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast,
     if (!other) return;
     try {
       if ((a.order ?? 0) === (other.order ?? 0)) {
-        await writeDoc(artRef(a.id), { order: (other.order ?? 0) + dir * 0.001 }, proof);
+        await writeDoc(artRef(a.id), { order: (other.order ?? 0) + dir * 0.001 });
       } else {
-        await writeDoc(artRef(a.id), { order: other.order }, proof);
-        await writeDoc(artRef(other.id), { order: a.order }, proof);
+        await writeDoc(artRef(a.id), { order: other.order });
+        await writeDoc(artRef(other.id), { order: a.order });
       }
     } catch (e) { showToast(`순서 변경 실패: ${e.message}`); }
   };
 
   const remove = async (a) => {
     if (!confirm(`'${a.title}' 기사를 지울까요?`)) return;
-    try {
-      if (isOwner) {
-        try { await deleteDoc(artRef(a.id)); return; }
-        catch (e) { if (e?.code !== 'permission-denied' || !proof) throw e; }
-      }
-      // 옛 규칙 구간: 삭제 규칙이 문서에 실린 증명을 보므로 먼저 심고 지운다.
-      await updateDoc(artRef(a.id), { teacherProof: proof });
-      await deleteDoc(artRef(a.id));
-    } catch (e) { showToast(`삭제 실패: ${e.message}`); }
+    try { await deleteDoc(artRef(a.id)); }
+    catch (e) { showToast(`삭제 실패: ${e.message}`); }
   };
 
   const saveStudentsList = async (students, msg) => {
     try {
-      await writeDoc(roomRef, { students }, proof);
+      await writeDoc(roomRef, { students });
       onRoomChange({ students });
       setStudentsText(students.join('\n'));
       showToast(msg);
@@ -831,7 +897,7 @@ function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast,
     try {
       // issue 필드 없는 옛 기사를 현재 호로 귀속
       for (const a of articles.filter((x) => x.issue == null)) {
-        await writeDoc(artRef(a.id), { issue: currentIssue }, proof);
+        await writeDoc(artRef(a.id), { issue: currentIssue });
       }
       const record = { issue: currentIssue, date: room.date };
       const nextPublished = [
@@ -840,7 +906,7 @@ function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast,
       const data = {
         publishedIssues: nextPublished, issue: nextIssue, date: todaySeoul(),
       };
-      await writeDoc(roomRef, data, proof);
+      await writeDoc(roomRef, data);
       onRoomChange(data);
       showToast(`제${currentIssue}호를 발행했어요. 이제 제${nextIssue}호 기사를 받아요.`);
     } catch (e) { showToast(`발행 실패: ${e.message}`); }
@@ -859,7 +925,7 @@ function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast,
 
   const applyPolish = async () => {
     try {
-      await writeDoc(artRef(polish.id), polish.after, proof);
+      await writeDoc(artRef(polish.id), polish.after);
       setPolish(null);
       showToast('AI 다듬기를 적용했어요.');
     } catch (e) { showToast(`적용 실패: ${e.message}`); }
@@ -870,7 +936,7 @@ function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast,
       await writeDoc(artRef(editing.id), {
         title: editing.title, subtitle: editing.subtitle, body: editing.body,
         photoCaption: editing.photoCaption || '',
-      }, proof);
+      });
       setEditing(null);
       showToast('수정했어요.');
     } catch (e) { showToast(`수정 실패: ${e.message}`); }
@@ -1081,7 +1147,7 @@ function Teacher({ room, proof, uid, onLogin, onLogout, onRoomChange, showToast,
           <h3>방 정보</h3>
           <p>{room.name} 제{room.issue}호 · {room.date} · {room.size}</p>
           <p>참여 코드 <strong className="big-code">{room.code}</strong></p>
-          <button onClick={onLogout}>선생님 다시 로그인</button>
+          <button disabled={busy} onClick={googleLogout}>구글 계정 로그아웃</button>
         </section>
       </aside>
     </main>
