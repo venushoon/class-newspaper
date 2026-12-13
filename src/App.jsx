@@ -7,10 +7,10 @@ import {
 import {
   db, initError, ensureAnonymousAuth, watchAuth, signInWithGoogle, signOutTeacher,
 } from './firebase.js';
-import QRCode from 'qrcode';
 import PaperList, {
   parentLink, parentNoticeText, PublishedLinkBox, thumbOfArticles,
 } from './paper-list.jsx';
+import { textOf, byOrder, roomLink, copyText as copyTextUtil } from './util.js';
 import {
   makeRoomCode, todaySeoul, compressPhoto,
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
@@ -34,23 +34,24 @@ const SIX_W = [
 // 기사의 호수. issue 필드가 없는 옛 기사는 현재 호수로 본다.
 const issueOf = (a, room) => String(a?.issue ?? room?.issue ?? '1');
 // 호별 쿼리는 복합 인덱스를 피하려고 orderBy 없이 읽고 여기서 정렬한다.
-const byOrder = (a, b) => (Number(a?.order) || 0) - (Number(b?.order) || 0);
 
 // Firestore 문서 형태가 예상과 달라도(옛 방, 수동 수정 등) 화면이
 // 통째로 죽지 않게 배열·문자열로 정규화해서 쓴다.
 const asArray = (v) => (Array.isArray(v) ? v : []);
-const studentsOf = (room) => [...new Set(
-  asArray(room?.students)
+// 명단 정규화 공통: trim·20자 자르기·중복 제거·200명 상한.
+// 저장 경로와 화면 표시가 같은 규칙을 써야 학생 제출(author in students)이
+// 잘린 이름 때문에 거부되지 않는다.
+const normalizeRoster = (list) => [...new Set(
+  asArray(list)
     .filter((n) => typeof n === 'string')
-    .map((n) => n.trim())
-    .filter(Boolean)
-    .map((n) => n.slice(0, 20)),
-)];
+    .map((n) => n.trim().slice(0, 20))
+    .filter(Boolean),
+)].slice(0, 200);
+const studentsOf = (room) => normalizeRoster(room?.students);
 const publishedOf = (room) => asArray(room?.publishedIssues)
   .filter((r) => r && typeof r === 'object' && r.issue != null)
   .map((r) => ({ issue: String(r.issue), date: String(r.date || '') }))
   .sort((x, y) => Number(x.issue) - Number(y.issue));
-const textOf = (v, fallback = '') => (v == null ? fallback : String(v));
 
 // 신문 설정(지면 스타일·컬러·언어·발행 정보·기사 접수). 옛 방에는 필드가
 // 없으므로 기본값으로 정규화한다. 기사 마감은 삭제 때 쓰는 status:'closed'와
@@ -77,9 +78,25 @@ function urlParam(name) {
   try { return new URLSearchParams(window.location.search).get(name) || ''; }
   catch { return ''; }
 }
-const roomLink = (kind, code, issue) =>
-  `${window.location.origin}${window.location.pathname}?${kind}=${code}`
-  + (issue != null && issue !== '' ? `&issue=${issue}` : '');
+// 인쇄 용지 크기: A2는 크롬이 이름으로 못 알아들어 mm로 직접 지정한다.
+const pageSizeCss = (size) => (size === 'A2' ? '420mm 594mm' : `${size} portrait`);
+// 호수를 바꿀 때 아직 발행 안 한 기사의 issue를 함께 옮겨 고아 기사를 막는다.
+async function moveIssueArticles(code, fromIssue, toIssue, noPublished) {
+  const col = collection(db, 'rooms', code, 'articles');
+  const snap = await getDocs(noPublished ? query(col) : query(col, where('issue', '==', fromIssue)));
+  const docs = snap.docs.filter((d) => String(d.data().issue ?? fromIssue) === fromIssue);
+  for (let i = 0; i < docs.length; i += 400) {
+    const batch = writeBatch(db);
+    docs.slice(i, i + 400).forEach((d) => batch.update(d.ref, { issue: toIssue, teacherProof: deleteField() }));
+    await batch.commit();
+  }
+  return docs.length;
+}
+async function countIssueArticles(code, issue, noPublished) {
+  const col = collection(db, 'rooms', code, 'articles');
+  const snap = await getCountFromServer(noPublished ? query(col) : query(col, where('issue', '==', issue)));
+  return snap.data().count;
+}
 // 현재 호 발행 공통 흐름: 신문 목록·기사 탭·지면 미리보기가 함께 쓴다.
 // 검토 중 기사 경고와 확인 창을 거치고, 발행 기록을 남긴 뒤 다음 호를 연다.
 // 취소·호수 오류면 null, 성공하면 { record, data }를 돌려준다.
@@ -96,11 +113,6 @@ async function publishIssue(room, articles, showToast) {
     ? `\n검토 중 기사 ${pendingCount}건은 제${currentIssue}호에 남고 다음 호 지면에는 나오지 않아요.`
     : '';
   if (!confirm(`제${currentIssue}호를 발행하고 제${nextIssue}호를 시작할까요?${warn}`)) return null;
-  const write = (ref, data) => updateDoc(ref, { ...data, teacherProof: deleteField() });
-  // issue 필드 없는 옛 기사를 현재 호로 귀속
-  for (const a of articles.filter((x) => x.issue == null)) {
-    await write(doc(db, 'rooms', room.code, 'articles', a.id), { issue: currentIssue });
-  }
   const record = { issue: currentIssue, date: room.date };
   const data = {
     publishedIssues: [
@@ -108,7 +120,23 @@ async function publishIssue(room, articles, showToast) {
     ],
     issue: nextIssue, date: todaySeoul(),
   };
-  await write(doc(db, 'rooms', room.code), data);
+  // issue 필드 없는 옛 기사 귀속과 방 문서 발행을 한 배치로 원자적으로 쓴다.
+  const legacy = articles.filter((x) => x.issue == null);
+  for (let i = 0; i < legacy.length; i += 400) {
+    const batch = writeBatch(db);
+    legacy.slice(i, i + 400).forEach((a) => batch.update(
+      doc(db, 'rooms', room.code, 'articles', a.id),
+      { issue: currentIssue, teacherProof: deleteField() }));
+    if (i + 400 >= legacy.length) {
+      batch.update(doc(db, 'rooms', room.code), { ...data, teacherProof: deleteField() });
+    }
+    await batch.commit();
+  }
+  if (legacy.length === 0) {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'rooms', room.code), { ...data, teacherProof: deleteField() });
+    await batch.commit();
+  }
   return { record, data };
 }
 // 인용구는 선택 옵션이다. "인용구 넣기"를 체크(useQuote=true)했을 때만
@@ -124,19 +152,19 @@ const quoteOf = (a) => {
   const first = body.split(/(?<=[.!?。])\s+/)[0].trim();
   return first.length > 60 ? `${first.slice(0, 60).trim()}…` : first;
 };
-const useQuoteOf = (a) => a?.useQuote === true
+const quoteEnabledOf = (a) => a?.useQuote === true
   || (a?.useQuote === undefined && textOf(a?.quote).trim() !== '');
 // 호수 입력 검증: 1~999 숫자만 허용한다(NaN호 방지).
 const validIssueInput = (v) => /^[1-9]\d{0,2}$/.test(String(v ?? '').trim());
 // 학생 화면 오류는 원시 메시지 대신 조치 문구로 보여 준다.
-function studentError(e, action) {
+function studentError(e, sentence) {
   if (e?.code === 'permission-denied') {
-    return `${action}이(가) 막혔어요. 참여 코드와 이름을 확인하고, 그래도 안 되면 선생님께 알려 주세요.`;
+    return `${sentence} 참여 코드와 이름을 확인하고, 그래도 안 되면 선생님께 알려 주세요.`;
   }
   if (e?.code === 'unavailable' || /network|offline/i.test(e?.message || '')) {
     return '인터넷 연결이 불안정해요. 와이파이를 확인하고 다시 눌러 주세요.';
   }
-  return `${action}에 실패했어요. 잠시 뒤 다시 해 보고, 계속 안 되면 선생님께 알려 주세요.`;
+  return `${sentence} 잠시 뒤 다시 해 보고, 계속 안 되면 선생님께 알려 주세요.`;
 }
 
 // 렌더 중 예외가 나도 칠판 배경만 남는 빈 화면이 되지 않게 안내를 띄운다.
@@ -165,9 +193,8 @@ const session = {
   set(k, v) { try { v ? sessionStorage.setItem(`cn-${k}`, v) : sessionStorage.removeItem(`cn-${k}`); } catch {} },
 };
 
-// 선생님 방 기억: 규칙 재게시 전에는 내 방 목록 쿼리(rooms list)가 막혀 있어,
-// 그 구간 폴백으로 이 브라우저가 방 코드를 기억한다. 규칙 게시 후에는
-// 구글 로그인 uid로 내 방 목록을 직접 조회한다.
+// 선생님 방 기억: 내 방 목록 조회가 실패할 때의 폴백으로
+// 이 브라우저가 방 코드를 기억한다.
 const TEACHER_ROOMS_KEY = 'cn-teacher-rooms';
 function loadTeacherRooms() {
   try {
@@ -224,8 +251,8 @@ function GoogleButton({ busy, onClick }) {
   );
 }
 
-// 내 방 목록: 구글 uid(ownerUid)로 조회한다. 규칙 재게시 전에는 rooms list가
-// 막혀 있어 실패하는데, 그때는 이 브라우저가 기억한 방으로 폴백한다.
+// 내 방 목록: 구글 uid(ownerUid)로 조회한다. 조회가 실패하면
+// 이 브라우저가 기억한 방으로 폴백한다.
 // 방 카드에서 발행 목록(현재 호 + 발행 완료 호)을 보고, 방 정보 수정과
 // 잘못 만든 방 삭제까지 할 수 있다. 참여 코드(문서 ID)는 바꾸지 않는다.
 function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) {
@@ -252,7 +279,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
         if (!alive) return;
         setRooms([]);
         setListError(e?.code === 'permission-denied'
-          ? '내 방 목록을 아직 불러올 수 없어요. 보안 규칙 재게시 전이라 그래요. 아래 기억한 방이나 방 코드로 입장해 주세요.'
+          ? '내 방 목록을 불러올 수 없어요. 아래 기억한 방이나 방 코드로 입장해 주세요.'
           : `내 방 목록 불러오기 실패: ${e.message}`);
       });
     return () => { alive = false; };
@@ -302,20 +329,16 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
     const data = { name, size: editForm.size, issue, date: editForm.date };
     setBusyCode(r.code);
     try {
-      // 호수를 바꾸면 지금 호 기사는 그 호에 남아 검토 목록에서 사라진다.
+      // 호수를 바꾸면 지금 호 기사를 새 호수로 함께 옮긴다(고아 기사 방지).
       if (issue !== currentIssue) {
-        const col = collection(db, 'rooms', r.code, 'articles');
-        const countSnap = await getCountFromServer(
-          publishedOf(r).length === 0
-            ? query(col)
-            : query(col, where('issue', '==', currentIssue)));
-        const n = countSnap.data().count;
+        const noPublished = publishedOf(r).length === 0;
+        const n = await countIssueArticles(r.code, currentIssue, noPublished);
         if (n > 0 && !confirm(
-          `제${currentIssue}호 기사 ${n}건은 제${currentIssue}호에 그대로 남아, `
-          + `호수를 제${issue}호로 바꾸면 검토 목록에서 보이지 않아요. `
+          `제${currentIssue}호 기사 ${n}건을 제${issue}호로 함께 옮겨요. `
           + '발행으로 호수를 올리는 게 안전해요. 그래도 바꿀까요?')) {
           return;
         }
+        await moveIssueArticles(r.code, currentIssue, issue, noPublished);
       }
       // 옛 teacherProof 필드가 남아 있으면 규칙이 거부하므로 함께 지운다.
       await updateDoc(doc(db, 'rooms', r.code), { ...data, teacherProof: deleteField() });
@@ -333,8 +356,8 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
   // 방 삭제: 먼저 방을 닫아 새 제출을 막고, 기사(배치) → private 문서 →
   // 방 문서 순서로 지운다. 지우는 도중 들어온 기사가 남지 않게 기사
   // 서브컬렉션을 비어 있을 때까지 다시 확인하며 지운다.
-  // private 삭제는 규칙 재게시 전에는 거부될 수 있어, 실패해도 방 삭제는
-  // 계속한다(읽기 차단된 고아 문서만 남고 방·기사는 지워진다).
+  // private 삭제가 거부돼도 방 삭제는 계속한다
+  // (읽기 차단된 고아 문서만 남고 방·기사는 지워진다).
   const deleteRoom = async (r) => {
     if (confirmName.trim() !== r.name) return;
     setBusyCode(r.code);
@@ -365,7 +388,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
       setDeletingCode(''); setConfirmName('');
       onDeleted?.(r.code);
       showToast(privateLeft
-        ? `'${r.name}' 방과 기사 ${deletedArticles}건을 지웠어요. (옛 비밀번호 문서는 규칙 재게시 후 완전히 지워져요.)`
+        ? `'${r.name}' 방과 기사 ${deletedArticles}건을 지웠어요. (옛 비밀번호 문서는 지워지지 않았지만 읽을 수 없어요.)`
         : `'${r.name}' 방과 기사 ${deletedArticles}건을 지웠어요.`);
     } catch (e) {
       showToast(e?.code === 'permission-denied'
@@ -457,8 +480,8 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
                 </div>
                 <p className="hint">
                   참여 코드 {r.code}는 바뀌지 않아요.
-                  호수는 발행 버튼으로 올리는 게 안전해요. 여기서 바꾸면 지금 호 기사가
-                  검토 목록에서 사라질 수 있고, 이미 발행한 호수로는 바꿀 수 없어요.
+                  호수는 발행 버튼으로 올리는 게 안전해요. 여기서 바꾸면 지금 호 기사도
+                  새 호수로 함께 옮겨지고, 이미 발행한 호수로는 바꿀 수 없어요.
                 </p>
                 <div className="my-room-actions">
                   <button type="button" className="primary" disabled={busy}
@@ -529,7 +552,12 @@ export default function App() {
   useEffect(() => watchAuth(setAuthUser), []);
   useEffect(() => { ensureAnonymousAuth(); }, []);
 
-  const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3500); };
+  const toastTimerRef = useRef(null);
+  const showToast = (msg) => {
+    setToast(msg);
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(''), 3500);
+  };
 
   // 새로고침해도 방에 남아 있게: 저장된 코드로 방 정보 복원
   useEffect(() => {
@@ -587,12 +615,14 @@ export default function App() {
     <div className={`page view-${view}`}>
       <header className="topbar no-print">
         <h1>우리반 신문 만들기</h1>
+        {view !== 'public' && (
         <nav>
           <button className={view === 'home' ? 'on' : ''} onClick={() => setView('home')}>시작</button>
-          <button className={view === 'write' ? 'on' : ''} disabled={!room} onClick={() => setView('write')}>기사 쓰기</button>
+          <button className={view === 'write' ? 'on' : ''} disabled={!room || !studentName} onClick={() => setView('write')}>기사 쓰기</button>
           <button className={view === 'teacher' ? 'on' : ''} onClick={() => setView('teacher')}>선생님 편집</button>
           <button className={view === 'preview' ? 'on' : ''} disabled={!room} onClick={() => setView('preview')}>지면 보기</button>
         </nav>
+        )}
         {room && <span className="room-chip">{room.name} 제{room.issue}호 · 코드 {room.code}</span>}
         {isTeacherAccount && (
           <span className="room-chip teacher-chip">
@@ -653,7 +683,7 @@ export default function App() {
       )}
       </ErrorBoundary>
 
-      {toast && <div className="toast no-print">{toast}</div>}
+      {toast && <div className="toast no-print" role="status" aria-live="polite">{toast}</div>}
     </div>
   );
 }
@@ -725,7 +755,7 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
       showToast('방 코드 생성에 실패했어요. 다시 시도해 주세요.');
     } catch (e) {
       showToast(e?.code === 'permission-denied'
-        ? '방 만들기가 거부됐어요. 구글 로그인 상태와 보안 규칙 게시를 확인해 주세요. (A2 크기는 새 규칙 재게시 후 만들 수 있어요.)'
+        ? '방 만들기가 거부됐어요. 구글 로그인 상태를 확인해 주세요.'
         : `방 만들기 실패: ${e.message}`);
     } finally { setBusy(false); }
   };
@@ -743,7 +773,7 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
         setJoinRoom(null); return;
       }
       setJoinRoom({ code, ...data });
-    } catch (e) { showToast(studentError(e, '방 찾기')); }
+    } catch (e) { showToast(studentError(e, '방을 찾을 수 없었어요.')); }
     finally { setBusy(false); }
   };
 
@@ -782,7 +812,7 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
             </button>
             <p className="hint">만든 방 목록·전환·수정·삭제는 편집실 왼쪽 "내 방" 메뉴에 있어요.</p>
             <h3>새 신문 방 만들기</h3>
-            <label>신문 이름<input value={form.name} onChange={set('name')} /></label>
+            <label>신문 이름<input value={form.name} maxLength={40} onChange={set('name')} /></label>
             <div className="row">
               <label>호수<input value={form.issue} inputMode="numeric"
                 onChange={(e) => setForm({ ...form, issue: e.target.value.replace(/\D/g, '').slice(0, 3) })} /></label>
@@ -828,7 +858,7 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
               </div>
             ) : (
               <label>이름 (선생님이 명단을 아직 안 넣었어요)
-                <input value={joinName} onChange={(e) => setJoinName(e.target.value)} placeholder="내 이름" />
+                <input value={joinName} maxLength={20} onChange={(e) => setJoinName(e.target.value)} placeholder="내 이름" />
               </label>
             )}
             <button className="primary" disabled={!joinName.trim()}
@@ -845,15 +875,21 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
 
 /* ---------------- 학생 기사 작성 ---------------- */
 function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange }) {
-  const [type, setType] = useState(ARTICLE_TYPES[0]);
-  const [six, setSix] = useState({});
-  const [title, setTitle] = useState('');
-  const [subtitle, setSubtitle] = useState('');
-  const [body, setBody] = useState('');
-  const [photo, setPhoto] = useState('');
-  const [photoCaption, setPhotoCaption] = useState('');
-  const [quote, setQuote] = useState('');
-  const [useQuote, setUseQuote] = useState(false); // 기본 해제: 의도적으로 켜야 실린다
+  // 초안 자동 저장: 메뉴를 옮기거나 새로고침해도 쓴 글이 남는다.
+  const draftKey = `cn-draft-${room.code}-${studentName || '이름 없음'}`;
+  const [draft] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(draftKey) || 'null') || {}; }
+    catch { return {}; }
+  });
+  const [type, setType] = useState(draft.type || ARTICLE_TYPES[0]);
+  const [six, setSix] = useState(draft.six || {});
+  const [title, setTitle] = useState(draft.title || '');
+  const [subtitle, setSubtitle] = useState(draft.subtitle || '');
+  const [body, setBody] = useState(draft.body || '');
+  const [photo, setPhoto] = useState(draft.photo || '');
+  const [photoCaption, setPhotoCaption] = useState(draft.photoCaption || '');
+  const [quote, setQuote] = useState(draft.quote || '');
+  const [useQuote, setUseQuote] = useState(draft.useQuote === true); // 기본 해제
   const [busy, setBusy] = useState(false);
   const [issueNotice, setIssueNotice] = useState('');
   const seenIssueRef = useRef(String(room.issue));
@@ -867,6 +903,16 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
       seenIssueRef.current = cur;
     }
   }, [room.issue]);
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const data = { type, six, title, subtitle, body, photo, photoCaption, quote, useQuote };
+      try { sessionStorage.setItem(draftKey, JSON.stringify(data)); }
+      catch {
+        try { sessionStorage.setItem(draftKey, JSON.stringify({ ...data, photo: '' })); } catch {}
+      }
+    }, 500);
+    return () => clearTimeout(t);
+  }, [draftKey, type, six, title, subtitle, body, photo, photoCaption, quote, useQuote]);
   const chars = body.replace(/\s/g, '').length;
   const gauge = Math.min(100, (chars / 400) * 100);
 
@@ -934,20 +980,23 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
       try {
         await addDoc(collection(db, 'rooms', room.code, 'articles'), payload);
       } catch (e) {
-        // 규칙 재게시 전에는 인용구 필드가 거부될 수 있어, 그때만 빼고 다시 낸다.
+        // 발행 직후 호수가 바뀌어 거부됐으면 새 호수로 한 번 다시 낸다.
         if (e?.code !== 'permission-denied') throw e;
-        const { quote: _dropped, useQuote: _droppedUse, ...withoutQuote } = payload;
-        await addDoc(collection(db, 'rooms', room.code, 'articles'), withoutQuote);
-        if (payload.useQuote) {
-          showToast('기사는 제출됐어요. 인용구는 선생님이 규칙을 게시한 뒤부터 저장돼요.');
-        }
+        const snap2 = await getDoc(doc(db, 'rooms', room.code));
+        const issue2 = String(snap2.data()?.issue ?? '');
+        if (!snap2.exists() || issue2 === payload.issue || !validIssueInput(issue2)) throw e;
+        await addDoc(collection(db, 'rooms', room.code, 'articles'),
+          { ...payload, issue: issue2 });
+        onRoomChange?.(snap2.data());
+        setIssueNotice(`선생님이 새 호를 시작했어요. 이 기사는 제${issue2}호로 제출됐어요.`);
       }
+      try { sessionStorage.removeItem(draftKey); } catch {}
       setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption('');
       setQuote(''); setUseQuote(false); setSix({});
       onSubmitted();
     } catch (e) {
       // 위에서 만든 안내 문구는 그대로, 그 외 오류는 친절한 문구로 바꾼다.
-      showToast(e?.code ? studentError(e, '기사 제출') : e.message);
+      showToast(e?.code ? studentError(e, '기사를 제출할 수 없었어요.') : e.message);
     }
     finally { setBusy(false); }
   };
@@ -1015,11 +1064,11 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
           ))}
         </div>
         <label>본문
-          <textarea ref={bodyRef} rows={10} className="body-input" value={body} onChange={(e) => setBody(e.target.value)}
+          <textarea ref={bodyRef} rows={10} className="body-input" value={body} maxLength={5000} onChange={(e) => setBody(e.target.value)}
             placeholder="기사 본문을 써 보세요. 목표는 200~400자예요." />
         </label>
-        <div className="gauge"><div style={{ width: `${gauge}%` }} /></div>
-        <p className="hint">{chars}자 {chars < 200 ? '· 조금 더 써 보세요' : chars <= 400 ? '· 딱 좋아요!' : '· 길어요. 줄여도 좋아요'}</p>
+        <div className="gauge" role="progressbar" aria-label="본문 글자수" aria-valuemin={0} aria-valuemax={400} aria-valuenow={Math.min(chars, 400)}><div style={{ width: `${gauge}%` }} /></div>
+        <p className="hint">{chars}자 {chars < 200 ? '· 조금 더 써 보세요' : chars <= 400 ? '· 딱 좋아요!' : '· 길어요. 줄여도 좋아요'}{body.length > 4500 ? ` · 본문은 5000자까지 쓸 수 있어요 (${body.length}/5000)` : ''}</p>
         <h3><span className="step-num">4</span> 사진 넣기 <span className="step-optional">안 넣어도 돼요</span></h3>
         <label>사진 올리기
           <input type="file" accept="image/*" onChange={onPhoto} />
@@ -1038,7 +1087,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange 
       </section>
       </div>
       <aside className="write-preview" aria-label="기사 미리보기">
-        <details className="preview-details" open>
+        <details className="preview-details" open={typeof window === 'undefined' || window.innerWidth > 760}>
           <summary>신문에 실릴 모습 미리보기</summary>
           <div className={`sheet a4 style-${settingsOf(room).sheetStyle} ${settingsOf(room).colorMode} preview-sheet`}>
             <article className="lead-article preview-article">
@@ -1088,6 +1137,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [statusFilter, setStatusFilter] = useState('all'); // all|pending|approved|rejected
   const [tab, setTab] = useState('papers'); // papers|articles|settings|invite|roster|ai|rooms
   const [issueThumbs, setIssueThumbs] = useState({}); // 호수 -> 썸네일 재료
+  const thumbCacheRef = useRef({}); // 호수 -> 썸네일 재료 캐시(탭 재방문 시 재읽기 방지)
   const [currentCounts, setCurrentCounts] = useState(null); // {total, approved, pending}
   const [settingsForm, setSettingsForm] = useState(null);
   const [qrUrl, setQrUrl] = useState('');
@@ -1144,23 +1194,35 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     const col = collection(db, 'rooms', room.code, 'articles');
     const fetchThumb = async (issue, published) => {
       const approvedQuery = publishedEmpty && !published
-        ? query(col, where('status', '==', 'approved'), limit(8))
+        ? query(col, where('status', '==', 'approved'), limit(3))
         : query(col, where('issue', '==', String(issue)),
-            where('status', '==', 'approved'), limit(8));
+            where('status', '==', 'approved'), limit(3));
       let snap = await getDocs(approvedQuery);
       if (snap.empty && !published) {
         // 발행 중 호는 승인 기사가 아직 없어도 검토 중 기사로 1면을 보여 준다.
         snap = await getDocs(publishedEmpty
-          ? query(col, limit(8))
-          : query(col, where('issue', '==', String(issue)), limit(8)));
+          ? query(col, limit(3))
+          : query(col, where('issue', '==', String(issue)), limit(3)));
       }
       return [String(issue),
         thumbOfArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() })))];
     };
-    Promise.all([
-      fetchThumb(currentIssue, false),
-      ...publishedIssues.map((r) => fetchThumb(r.issue, true)),
-    ]).then((entries) => { if (alive) setIssueThumbs(Object.fromEntries(entries)); })
+    const wanted = [[currentIssue, false],
+      ...publishedIssues.map((r) => [r.issue, true])];
+    const cached = {};
+    const missing = [];
+    for (const [iss, pub] of wanted) {
+      if (thumbCacheRef.current[String(iss)]) cached[String(iss)] = thumbCacheRef.current[String(iss)];
+      else missing.push([iss, pub]);
+    }
+    if (Object.keys(cached).length) setIssueThumbs((prev) => ({ ...prev, ...cached }));
+    Promise.all(missing.map(([iss, pub]) => fetchThumb(iss, pub)))
+      .then((entries) => {
+        if (!alive) return;
+        const obj = Object.fromEntries(entries);
+        Object.assign(thumbCacheRef.current, obj);
+        setIssueThumbs((prev) => ({ ...prev, ...obj }));
+      })
       .catch((e) => { if (alive) showToast(`신문 썸네일 불러오기 실패: ${e.message}`); });
     const countOf = async (status) => {
       const parts = [];
@@ -1200,6 +1262,18 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     });
     return () => { alive = false; };
   }, [loggedIn, archive, includeCurrent, room?.code, currentIssue, publishedEmpty, publishedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 참여 안내 QR은 학생 참여 링크(?code=)로 만든다. 훅 순서 위반을 피하려고
+  // loggedIn 조건부 반환보다 위에 두고, qrcode는 동적 import로 나눈다.
+  useEffect(() => {
+    if (!loggedIn || tab !== 'invite' || !room?.code) return;
+    let alive = true;
+    import('qrcode')
+      .then((m) => m.default.toDataURL(roomLink('code', room.code), { width: 480, margin: 2 }))
+      .then((url) => { if (alive) setQrUrl(url); })
+      .catch(() => { if (alive) setQrUrl(''); });
+    return () => { alive = false; };
+  }, [loggedIn, tab, room?.code]);
 
   const googleLogin = async () => {
     setBusy(true);
@@ -1314,8 +1388,13 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   };
 
   const setStatus = async (a, status) => {
-    try { await writeDoc(artRef(a.id), { status }); }
-    catch (e) { showToast(`변경 실패: ${e.message}`); }
+    try {
+      await writeDoc(artRef(a.id), { status });
+      delete thumbCacheRef.current[String(visibleIssue)];
+      showToast(status === 'approved'
+        ? `'${textOf(a.title, '제목 없음')}' 기사에 승인 도장을 찍었어요.`
+        : `'${textOf(a.title, '제목 없음')}' 기사를 반려했어요.`);
+    } catch (e) { showToast(`변경 실패: ${e.message}`); }
   };
 
   // 순서 변경은 같은 상태 기사끼리 자리를 바꾼다. 전체 목록에서 이웃과 바꾸면
@@ -1330,12 +1409,14 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     const other = same[same.findIndex((x) => x.id === a.id) + dir];
     if (!other) return;
     try {
+      const batch = writeBatch(db);
       if ((a.order ?? 0) === (other.order ?? 0)) {
-        await writeDoc(artRef(a.id), { order: (other.order ?? 0) + dir * 0.001 });
+        batch.update(artRef(a.id), { order: (other.order ?? 0) + dir * 0.001, teacherProof: deleteField() });
       } else {
-        await writeDoc(artRef(a.id), { order: other.order });
-        await writeDoc(artRef(other.id), { order: a.order });
+        batch.update(artRef(a.id), { order: other.order, teacherProof: deleteField() });
+        batch.update(artRef(other.id), { order: a.order, teacherProof: deleteField() });
       }
+      await batch.commit();
     } catch (e) { showToast(`순서 변경 실패: ${e.message}`); }
   };
 
@@ -1356,29 +1437,31 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   };
 
   const saveStudents = async () => {
-    const students = [...new Set(
-      studentsText.split(/[\n,]/).map((s) => s.trim()).filter(Boolean))];
+    const students = normalizeRoster(studentsText.split(/[\n,]/));
+    const before = studentsOf(room).length;
+    if (!confirm(`붙여넣은 명단 ${students.length}명으로 전체 명단을 바꿀까요? (지금 ${before}명)`)) return;
     await saveStudentsList(students, `학생 명단 ${students.length}명을 저장했어요.`);
   };
 
   const addStudent = async () => {
-    const name = newStudent.trim();
+    const name = newStudent.trim().slice(0, 20);
     if (!name) { showToast('추가할 학생 이름을 입력해 주세요.'); return; }
     const students = studentsOf(room);
     if (students.includes(name)) { showToast(`'${name}'은(는) 이미 명단에 있어요.`); return; }
-    if (await saveStudentsList([...students, name], `'${name}' 학생을 명단에 추가했어요.`)) {
+    if (students.length >= 200) { showToast('명단은 200명까지 넣을 수 있어요.'); return; }
+    if (await saveStudentsList(normalizeRoster([...students, name]), `'${name}' 학생을 명단에 추가했어요.`)) {
       setNewStudent('');
     }
   };
 
   const renameStudent = async () => {
-    const name = editingStudent.value.trim();
+    const name = editingStudent.value.trim().slice(0, 20);
     const students = studentsOf(room);
     if (!name) { showToast('이름을 입력해 주세요.'); return; }
     if (students.some((n, i) => n === name && i !== editingStudent.idx)) {
       showToast(`'${name}'은(는) 이미 명단에 있어요.`); return;
     }
-    const next = students.map((n, i) => (i === editingStudent.idx ? name : n));
+    const next = normalizeRoster(students.map((n, i) => (i === editingStudent.idx ? name : n)));
     if (await saveStudentsList(next, `이름을 '${name}'(으)로 바꿨어요.`)) {
       setEditingStudent(null);
     }
@@ -1397,7 +1480,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const publishNext = async () => {
     setBusy(true);
     try {
-      const result = await publishIssue(room, articles, showToast);
+      const result = await publishIssue(room, articles || [], showToast);
       if (!result) return;
       onRoomChange(result.data);
       setLastPublished(result.record);
@@ -1504,10 +1587,15 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       showToast(`제${f.issue}호는 이미 발행한 호예요. 발행한 호수와 겹치지 않게 해 주세요.`);
       return;
     }
-    if (f.issue !== currentIssue && currentArticles.length > 0
-      && !confirm(`제${currentIssue}호 기사 ${currentArticles.length}건은 제${currentIssue}호에 그대로 남아, `
-        + `호수를 제${f.issue}호로 바꾸면 검토 목록에서 보이지 않아요. `
-        + '발행으로 호수를 올리는 게 안전해요. 그래도 바꿀까요?')) return;
+    let moveCount = 0;
+    if (f.issue !== currentIssue) {
+      try {
+        moveCount = await countIssueArticles(room.code, currentIssue, publishedEmpty);
+      } catch { moveCount = currentArticles.length; }
+      if (moveCount > 0
+        && !confirm(`제${currentIssue}호 기사 ${moveCount}건을 제${f.issue}호로 함께 옮겨요. `
+          + '발행으로 호수를 올리는 게 안전해요. 그래도 바꿀까요?')) return;
+    }
     const data = {
       date: f.date, issue: f.issue, size: f.size,
       sheetStyle: f.sheetStyle, colorMode: f.colorMode, language: f.language,
@@ -1518,12 +1606,15 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     };
     setBusy(true);
     try {
+      if (f.issue !== currentIssue && moveCount > 0) {
+        await moveIssueArticles(room.code, currentIssue, f.issue, publishedEmpty);
+      }
       await writeDoc(roomRef, data);
       onRoomChange(data);
       showToast('신문 설정을 저장했어요.');
     } catch (e) {
       showToast(e?.code === 'permission-denied'
-        ? '설정 저장이 거부됐어요. A2 크기 같은 새 설정은 보안 규칙 재게시 후 저장돼요. 규칙을 게시한 뒤 다시 저장해 주세요.'
+        ? '설정 저장이 거부됐어요. 이 방의 주인 계정인지 확인해 주세요.'
         : `설정 저장 실패: ${e.message}`);
     } finally { setBusy(false); }
   };
@@ -1539,25 +1630,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     } catch (e) { showToast(`접수 상태 변경 실패: ${e.message}`); }
     finally { setBusy(false); }
   };
-  const copyText = async (text, label) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast(`${label}을(를) 복사했어요.`);
-    } catch {
-      showToast(`복사에 실패했어요. 직접 복사해 주세요: ${text}`);
-    }
-  };
+  const copyText = (text, label) => copyTextUtil(text, label, showToast);
   const copyLink = (kind, label) => copyText(roomLink(kind, room.code), `${label} 링크`);
-  // 참여 안내 QR은 학생 참여 링크(?code=)로 클라이언트에서 만든다.
-  useEffect(() => {
-    if (!loggedIn || tab !== 'invite') return;
-    let alive = true;
-    QRCode.toDataURL(roomLink('code', room.code), { width: 480, margin: 2 })
-      .then((url) => { if (alive) setQrUrl(url); })
-      .catch(() => { if (alive) setQrUrl(''); });
-    return () => { alive = false; };
-  }, [loggedIn, tab, room?.code]); // eslint-disable-line react-hooks/exhaustive-deps
-
   // 지난 신문 보기 (선생님 로그인 후에만)
   if (archive) {
     const size = archiveSize || room.size || 'A3';
@@ -1591,7 +1665,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               : `인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장'을 고르면 돼요.`}
           </span>
         </div>
-        <style>{`@media print { @page { size: ${size} portrait; margin: 10mm; } }`}</style>
+        <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
         {archiveLoading && <p className="hint no-print">신문을 불러오는 중이에요…</p>}
         <div className="archive-sheets">
           {sheets.map((sh) => (
@@ -1607,11 +1681,12 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     <>
       <div className="teacher-shell">
       <aside className="teacher-menu no-print">
-        <nav className="side-menu" role="tablist" aria-label="편집실 메뉴">
-          {[['papers', '신문 목록'], ['articles', '기사'], ['settings', '신문 설정'],
-            ['invite', '참여 안내'], ['roster', '명단'], ['ai', 'AI 설정'],
-            ['rooms', '내 방']].map(([key, label]) => (
-            <button key={key} type="button" role="tab" aria-selected={tab === key}
+        <nav className="side-menu" aria-label="편집실 메뉴">
+          {[['papers', '신문 목록'],
+            ['articles', `기사 검토${(currentCounts?.pending ?? counts.pending) > 0 ? ` (검토 중 ${currentCounts?.pending ?? counts.pending})` : ''}`],
+            ['roster', '명단'], ['invite', '참여 안내'], ['settings', '신문 설정'],
+            ['ai', 'AI 설정'], ['rooms', '내 방']].map(([key, label]) => (
+            <button key={key} type="button" aria-current={tab === key ? 'page' : undefined}
               className={tab === key ? 'on' : ''}
               onClick={() => (key === 'settings' ? openSettings() : setTab(key))}>
               {label}
@@ -1678,7 +1753,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                 onClick={() => setEditing(editing?.id === a.id ? null : {
                   ...a, title: textOf(a.title), subtitle: textOf(a.subtitle),
                   body: textOf(a.body), photoCaption: textOf(a.photoCaption),
-                  quote: textOf(a.quote), useQuote: useQuoteOf(a),
+                  quote: textOf(a.quote), useQuote: quoteEnabledOf(a),
                   photoSize: hasManualPhotoSize(a) ? Math.round(Number(a.photoSize)) : null,
                 })}>
                 {editing?.id === a.id ? '편집 닫기' : '편집'}
@@ -1702,9 +1777,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             )}
             {editing?.id === a.id && (
               <div className="edit-box">
-                <label>표제<input value={editing.title || ''}
+                <label>표제<input value={editing.title || ''} maxLength={60}
                   onChange={(e) => setEditing({ ...editing, title: e.target.value })} /></label>
-                <label>부제<input value={editing.subtitle || ''}
+                <label>부제<input value={editing.subtitle || ''} maxLength={80}
                   onChange={(e) => setEditing({ ...editing, subtitle: e.target.value })} /></label>
                 <label className="check-row quote-check">
                   <input type="checkbox" checked={editing.useQuote === true}
@@ -1716,7 +1791,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                     <input value={editing.quote || ''} maxLength={120}
                       onChange={(e) => setEditing({ ...editing, quote: e.target.value })} /></label>
                 )}
-                <label>본문<textarea rows={6} value={editing.body || ''}
+                <label>본문<textarea rows={6} value={editing.body || ''} maxLength={5000}
                   onChange={(e) => setEditing({ ...editing, body: e.target.value })} /></label>
                 {typeof editing.photo === 'string' && editing.photo && (
                   <div className="photo-size-box">
@@ -1804,7 +1879,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         <main className="teacher-panel"><section className="card side-card">
           <h3>학생 명단 {studentsOf(room).length}명</h3>
           <div className="row roster-add">
-            <input value={newStudent} placeholder="추가할 학생 이름"
+            <input value={newStudent} maxLength={20} placeholder="추가할 학생 이름"
               onChange={(e) => setNewStudent(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && addStudent()} />
             <button className="primary" onClick={addStudent}>추가</button>
@@ -1817,7 +1892,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                   <li key={`${n}-${i}`}>
                     {editingStudent?.idx === i ? (
                       <>
-                        <input value={editingStudent.value} autoFocus
+                        <input value={editingStudent.value} maxLength={20} autoFocus
                           onChange={(e) => setEditingStudent({ idx: i, value: e.target.value })}
                           onKeyDown={(e) => e.key === 'Enter' && renameStudent()} />
                         <button className="primary" onClick={renameStudent}>저장</button>
@@ -2012,7 +2087,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
 
 /* ---------------- 지면 미리보기 · 인쇄 ---------------- */
 function Preview({ room, authUser, showToast, onRoomChange, initialIncludePending = false }) {
-  const [articles, setArticles] = useState([]);
+  const [articles, setArticles] = useState(null); // null=불러오는 중
   const [size, setSize] = useState(sizeOf(room.size));
   // 승인 전 미리보기는 방 주인(선생님 구글 계정)만 켤 수 있다.
   // 학생이 지면 보기로 들어오면 승인 기사만 보인다.
@@ -2038,24 +2113,37 @@ function Preview({ room, authUser, showToast, onRoomChange, initialIncludePendin
         : query(col, where('issue', '==', String(room.issue)),
             where('status', '==', 'approved')));
     return onSnapshot(q, (snap) =>
-      setArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder)));
-  }, [room.code, room.issue, isOwner, publishedOf(room).length]);
+      setArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .filter((a) => issueOf(a, room) === String(room.issue)).sort(byOrder)),
+      (e) => { setArticles([]); showToast(`신문 불러오기 실패: ${e.message}`); });
+  }, [room.code, room.issue, isOwner, publishedOf(room).length]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const approved = articles.filter((a) => a.status === 'approved');
-  const pending = articles.filter((a) => a.status === 'pending');
+  const approved = (articles || []).filter((a) => a.status === 'approved');
+  const pending = (articles || []).filter((a) => a.status === 'pending');
   const shown = showPending ? [...approved, ...pending].sort(byOrder) : approved;
 
   // 인쇄·PDF는 승인 기사만: 포함 미리보기 중이어도 승인만으로 바꿔 찍고 되돌린다.
   // 브라우저 인쇄(Ctrl+P)로 바로 찍어도 검토 중 기사는 CSS로 숨긴다.
+  const printFromButtonRef = useRef(false);
   useEffect(() => {
     if (!printApprovedOnly) return;
     const restore = () => setPrintApprovedOnly(false);
     window.addEventListener('afterprint', restore);
-    const t = setTimeout(() => window.print(), 60);
+    let t;
+    if (printFromButtonRef.current) {
+      printFromButtonRef.current = false;
+      t = setTimeout(() => window.print(), 60);
+    }
     return () => { clearTimeout(t); window.removeEventListener('afterprint', restore); };
   }, [printApprovedOnly]);
+  // Ctrl+P로 바로 인쇄해도 승인 기사만으로 쪽 나눔을 다시 계산한다.
+  useEffect(() => {
+    const before = () => { if (isOwner && includePending) setPrintApprovedOnly(true); };
+    window.addEventListener('beforeprint', before);
+    return () => window.removeEventListener('beforeprint', before);
+  }, [isOwner, includePending]);
   const printSheet = () => {
-    if (showPending) setPrintApprovedOnly(true);
+    if (showPending) { printFromButtonRef.current = true; setPrintApprovedOnly(true); }
     else window.print();
   };
 
@@ -2077,7 +2165,7 @@ function Preview({ room, authUser, showToast, onRoomChange, initialIncludePendin
   return (
     <main>
       <div className="row no-print preview-tools">
-        <label>지면 크기
+        <label>이번 인쇄만 지면 크기
           <select value={size} onChange={(e) => setSize(e.target.value)}>
             <option value="A2">A2 대판</option>
             <option value="A3">A3 벽신문</option>
@@ -2110,9 +2198,11 @@ function Preview({ room, authUser, showToast, onRoomChange, initialIncludePendin
         <PublishedLinkBox room={room} record={lastPublished}
           showToast={showToast} onClose={() => setLastPublished(null)} />
       )}
-      <style>{`@media print { @page { size: ${size} portrait; margin: 10mm; } }`}</style>
-      <Sheet room={room} issue={String(room.issue)} date={room.date} size={size}
-        articles={shown} showCode markPending={showPending} />
+      <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
+      {articles === null
+        ? <p className="hint no-print">신문을 불러오는 중이에요…</p>
+        : <Sheet room={room} issue={String(room.issue)} date={room.date} size={size}
+            articles={shown} showCode markPending={showPending} />}
     </main>
   );
 }
@@ -2163,7 +2253,7 @@ function PublicView({ code, issue: issueParam = '' }) {
       } catch (e) {
         if (alive) setState({
           loading: false, room: null, issue: '', date: '', articles: [], notice: '',
-          error: e?.code ? studentError(e, '신문 보기') : e.message,
+          error: e?.code ? studentError(e, '신문을 볼 수 없었어요.') : e.message,
         });
       }
     })();
@@ -2189,7 +2279,7 @@ function PublicView({ code, issue: issueParam = '' }) {
         </span>
         <button className="primary" onClick={() => window.print()}>인쇄 · PDF 저장</button>
       </div>
-      <style>{`@media print { @page { size: ${size} portrait; margin: 10mm; } }`}</style>
+      <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
       <Sheet room={state.room} issue={state.issue} date={state.date} size={size}
         articles={state.articles} />
     </main>
@@ -2250,7 +2340,7 @@ function Sheet({ room, issue, date, size: sizeProp, articles, showCode = false, 
             <header className="masthead">
               <div className="masthead-meta">
                 <span>{issueLabel}</span><span>{dateLabel}</span>
-                {showCode && <span>{en ? 'Join code' : '참여 코드'} {room.code}</span>}
+                {showCode && <span className="no-print">{en ? 'Join code' : '참여 코드'} {room.code}</span>}
                 <span>{pageLabel(0)}</span>
               </div>
               <h1>{room.name}</h1>

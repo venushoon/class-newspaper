@@ -67,6 +67,8 @@ service cloud.firestore {
         || (v is int && v >= 1 && v <= 999);
     }
     // 학생 제출 검증: 허용 필드만, 길이 제한, 현재 호수와 일치.
+    // createdAt은 서버 시각(serverTimestamp)과 같아야 하고, order(앱의
+    // Date.now())는 미래로 조작해 지면 순서를 앞당기지 못하게 상한을 둔다.
     // 앱 제출 필드(type/title/subtitle/body/useQuote/quote/photo/photoCaption/
     // author/status/issue/order/createdAt)와 정확히 맞춘 목록이다.
     // 인용구는 선택 옵션이라 useQuote(체크 여부)와 quote 모두 필수 목록에는 없다.
@@ -87,8 +89,9 @@ service cloud.firestore {
         && photoOk(d)
         && d.issue is string
         && d.issue == string(roomData(code).get('issue', '1'))
-        && d.order is number
-        && d.createdAt is timestamp;
+        && d.order is int
+        && d.order <= request.time.toMillis() + 60000
+        && d.createdAt == request.time;
     }
     // 주인 기사 수정 검증: 옛 기사에 없는 필드는 건드리지 않고,
     // 있는 필드만 형태·길이를 본다. teacherProof가 남아 있으면 거부한다.
