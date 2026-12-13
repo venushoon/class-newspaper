@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  collection, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc,
-  onSnapshot, query, orderBy, deleteField, serverTimestamp,
+  collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
+  onSnapshot, query, where, writeBatch, getCountFromServer,
+  deleteField, serverTimestamp,
 } from 'firebase/firestore';
 import { db, initError } from './firebase.js';
 import {
@@ -25,6 +26,8 @@ const SIX_W = [
 
 // 기사의 호수. issue 필드가 없는 옛 기사는 현재 호수로 본다.
 const issueOf = (a, room) => String(a.issue ?? room.issue);
+// 호별 쿼리는 복합 인덱스를 피하려고 orderBy 없이 읽고 여기서 정렬한다.
+const byOrder = (a, b) => (a.order ?? 0) - (b.order ?? 0);
 
 const session = {
   get(k) { try { return sessionStorage.getItem(`cn-${k}`) || ''; } catch { return ''; } },
@@ -83,6 +86,17 @@ export default function App() {
     }).catch(() => {});
   }, []);
 
+  // 방 문서를 구독해 발행(호수 변경)·명단 변경이 열려 있는 화면에도 반영되게 한다.
+  const roomCode = room?.code;
+  useEffect(() => {
+    if (!db || !roomCode) return;
+    return onSnapshot(doc(db, 'rooms', roomCode), (snap) => {
+      if (snap.exists()) {
+        setRoom((r) => (r && r.code === roomCode ? { code: roomCode, ...snap.data() } : r));
+      }
+    }, () => {});
+  }, [roomCode]);
+
   const enterRoom = (code, data) => {
     session.set('code', code);
     setRoom({ code, ...data });
@@ -138,6 +152,7 @@ export default function App() {
       )}
       {view === 'write' && room && (
         <WriteArticle room={room} studentName={studentName} showToast={showToast}
+          onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
           onSubmitted={() => showToast('기사를 제출했어요. 선생님 확인을 기다려 주세요.')} />
       )}
       {view === 'teacher' && (
@@ -171,8 +186,8 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
 
   const createRoom = async () => {
-    if (!form.name.trim() || form.password.length < 4) {
-      showToast('신문 이름과 4자 이상 비밀번호를 입력해 주세요.');
+    if (!form.name.trim() || form.password.length < 8) {
+      showToast('신문 이름과 8자 이상 비밀번호를 입력해 주세요.');
       return;
     }
     setBusy(true);
@@ -185,9 +200,36 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
           name: form.name.trim(), issue: form.issue || '1', date: form.date,
           size: form.size, students: [], status: 'open', createdAt: serverTimestamp(),
         };
-        await setDoc(roomRef, data);
         const hash = await teacherHash(form.password, code);
-        await setDoc(doc(db, 'rooms', code, 'private', 'teacher'), { hash });
+        const privateRef = doc(db, 'rooms', code, 'private', 'teacher');
+        try {
+          // 방 문서와 비밀번호 해시를 한 배치로 써서, 한쪽만 남는 방이 생기지 않게 한다.
+          // (새 규칙의 existsAfter가 있어야 배치가 통과한다. 규칙 재게시 전에는
+          //  아래 순차 쓰기로 자동 대체되므로 앱이 깨지지 않는다.)
+          const batch = writeBatch(db);
+          batch.set(roomRef, data);
+          batch.set(privateRef, { hash });
+          await batch.commit();
+        } catch (batchErr) {
+          if (batchErr?.code !== 'permission-denied') throw batchErr;
+          // 옛 규칙이거나 코드가 이미 쓰인 경우. 방이 이미 있으면 다음 코드로.
+          if ((await getDoc(roomRef)).exists()) continue;
+          await setDoc(roomRef, data);
+          let lastErr = null;
+          for (let i = 0; i < 3; i++) {
+            try { await setDoc(privateRef, { hash }); lastErr = null; break; }
+            catch (e) {
+              lastErr = e;
+              await new Promise((r) => setTimeout(r, 600 * (i + 1)));
+            }
+          }
+          if (lastErr) {
+            // 비밀번호 없는 방이 남지 않게 롤백을 시도한다(규칙상 막힐 수 있다).
+            try { await deleteDoc(roomRef); } catch {}
+            throw new Error(
+              `선생님 비밀번호 저장에 실패했어요. 방 코드 ${code}는 쓰지 말고 다시 만들어 주세요. (${lastErr.message})`);
+          }
+        }
         showToast(`방을 만들었어요. 참여 코드는 ${code}예요.`);
         onRoomReady(code, data, true, hash);
         return;
@@ -232,7 +274,7 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
           </label>
         </div>
         <label>선생님 비밀번호 (편집 화면 잠금)
-          <input type="password" value={form.password} onChange={set('password')} placeholder="4자 이상" />
+          <input type="password" value={form.password} onChange={set('password')} placeholder="8자 이상" />
         </label>
         <button className="primary" disabled={busy} onClick={createRoom}>방 만들기</button>
         <p className="hint">방을 만들면 6자리 참여 코드가 생겨요. 학생들에게 코드를 알려 주세요.</p>
@@ -275,7 +317,7 @@ function Home({ onRoomReady, onStudentReady, showToast }) {
 }
 
 /* ---------------- 학생 기사 작성 ---------------- */
-function WriteArticle({ room, studentName, showToast, onSubmitted }) {
+function WriteArticle({ room, studentName, showToast, onSubmitted, onRoomChange }) {
   const [type, setType] = useState(ARTICLE_TYPES[0]);
   const [six, setSix] = useState({});
   const [title, setTitle] = useState('');
@@ -284,7 +326,18 @@ function WriteArticle({ room, studentName, showToast, onSubmitted }) {
   const [photo, setPhoto] = useState('');
   const [photoCaption, setPhotoCaption] = useState('');
   const [busy, setBusy] = useState(false);
+  const [issueNotice, setIssueNotice] = useState('');
+  const seenIssueRef = useRef(String(room.issue));
   const bodyRef = useRef(null);
+
+  // 쓰는 도중 선생님이 발행해 호수가 바뀌면 알려 준다.
+  useEffect(() => {
+    const cur = String(room.issue);
+    if (cur !== seenIssueRef.current) {
+      setIssueNotice(`선생님이 제${seenIssueRef.current}호를 발행했어요. 이제 제${cur}호 기사를 써요.`);
+      seenIssueRef.current = cur;
+    }
+  }, [room.issue]);
   const chars = body.replace(/\s/g, '').length;
   const gauge = Math.min(100, (chars / 400) * 100);
 
@@ -321,10 +374,20 @@ function WriteArticle({ room, studentName, showToast, onSubmitted }) {
     }
     setBusy(true);
     try {
+      // 제출 직전에 방을 다시 읽어, 발행으로 호수가 바뀌었으면 새 호수로 제출한다.
+      const snap = await getDoc(doc(db, 'rooms', room.code));
+      if (!snap.exists()) throw new Error('방을 찾을 수 없어요. 선생님께 참여 코드를 다시 확인해 주세요.');
+      const fresh = snap.data();
+      const freshIssue = String(fresh.issue ?? room.issue);
+      if (freshIssue !== String(room.issue)) {
+        onRoomChange?.(fresh);
+        seenIssueRef.current = freshIssue;
+        setIssueNotice(`선생님이 새 호를 시작했어요. 이 기사는 제${freshIssue}호로 제출돼요.`);
+      }
       await addDoc(collection(db, 'rooms', room.code, 'articles'), {
         type, title: title.trim(), subtitle: subtitle.trim(), body: body.trim(),
         photo, photoCaption: photoCaption.trim(), author: studentName || '이름 없음',
-        status: 'pending', issue: String(room.issue), order: Date.now(), createdAt: serverTimestamp(),
+        status: 'pending', issue: freshIssue, order: Date.now(), createdAt: serverTimestamp(),
       });
       setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption(''); setSix({});
       onSubmitted();
@@ -336,6 +399,7 @@ function WriteArticle({ room, studentName, showToast, onSubmitted }) {
     <main className="write-layout">
       <div className="write-head">
         <h2>{studentName} 기자의 기사 쓰기</h2>
+        {issueNotice && <p className="hint"><strong>{issueNotice}</strong></p>}
         <ol className="steps">
           <li>종류 고르기</li>
           <li>육하원칙</li>
@@ -420,15 +484,75 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
   const [archiveSize, setArchiveSize] = useState(null);
   const [includeCurrent, setIncludeCurrent] = useState(true);
   const [editIssue, setEditIssue] = useState(null); // null=현재 호, 문자열=지난호 편집 중
+  const [archiveArticles, setArchiveArticles] = useState({}); // 호수 -> 승인 기사 배열
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveCounts, setArchiveCounts] = useState({}); // 호수 -> 승인 기사 수
   const loggedIn = Boolean(room && proof);
+
+  const currentIssue = room ? String(room.issue) : null;
+  const isPastEdit = editIssue !== null && editIssue !== currentIssue;
+  const visibleIssue = isPastEdit ? editIssue : currentIssue;
+  const publishedIssues = [...(room?.publishedIssues || [])]
+    .sort((x, y) => Number(x.issue) - Number(y.issue));
+  const publishedEmpty = publishedIssues.length === 0;
+  const publishedKey = publishedIssues.map((r) => r.issue).join(',');
 
   useEffect(() => {
     if (!loggedIn) return;
     setStudentsText((room.students || []).join('\n'));
-    const q = query(collection(db, 'rooms', room.code, 'articles'), orderBy('order'));
-    return onSnapshot(q, (snap) =>
-      setArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() }))));
   }, [loggedIn, room?.code]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 검토 목록은 보고 있는 호수의 기사만 읽는다(호가 쌓여도 읽기량이 늘지 않게).
+  // 아직 발행 기록이 없으면 모든 기사가 현재 호(issue 없는 옛 기사 포함)라 전체를 읽는다.
+  useEffect(() => {
+    if (!loggedIn || !visibleIssue) return;
+    const col = collection(db, 'rooms', room.code, 'articles');
+    const q = visibleIssue === currentIssue && publishedEmpty
+      ? query(col)
+      : query(col, where('issue', '==', visibleIssue));
+    return onSnapshot(q, (snap) =>
+      setArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder)),
+      (e) => showToast(`기사 불러오기 실패: ${e.message}`));
+  }, [loggedIn, room?.code, visibleIssue, currentIssue, publishedEmpty]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 지난 신문 목록의 기사 수는 집계 쿼리로만 센다(기사 본문·사진을 읽지 않음).
+  useEffect(() => {
+    if (!loggedIn || publishedEmpty) return;
+    let alive = true;
+    Promise.all(publishedIssues.map(async (r) => {
+      try {
+        const snap = await getCountFromServer(query(
+          collection(db, 'rooms', room.code, 'articles'),
+          where('issue', '==', String(r.issue)), where('status', '==', 'approved')));
+        return [String(r.issue), snap.data().count];
+      } catch { return [String(r.issue), null]; }
+    })).then((entries) => { if (alive) setArchiveCounts(Object.fromEntries(entries)); });
+    return () => { alive = false; };
+  }, [loggedIn, room?.code, publishedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 지난 신문 보기/PDF는 열 때 필요한 호수의 승인 기사만 읽는다.
+  useEffect(() => {
+    if (!loggedIn || !archive) return;
+    let alive = true;
+    setArchiveLoading(true);
+    const issues = archive === 'all'
+      ? [...publishedIssues.map((r) => String(r.issue)),
+         ...(includeCurrent ? [currentIssue] : [])]
+      : [archive];
+    Promise.all(issues.map(async (iss) => {
+      const col = collection(db, 'rooms', room.code, 'articles');
+      const q = iss === currentIssue && publishedEmpty
+        ? query(col, where('status', '==', 'approved'))
+        : query(col, where('issue', '==', iss), where('status', '==', 'approved'));
+      const snap = await getDocs(q);
+      return [iss, snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder)];
+    })).then((entries) => {
+      if (alive) { setArchiveArticles(Object.fromEntries(entries)); setArchiveLoading(false); }
+    }).catch((e) => {
+      if (alive) { setArchiveLoading(false); showToast(`지난 신문 불러오기 실패: ${e.message}`); }
+    });
+    return () => { alive = false; };
+  }, [loggedIn, archive, includeCurrent, room?.code, currentIssue, publishedEmpty, publishedKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 기억한 방 목록. 지금 들어와 있는 방이 목록에 없으면 후보에 얹는다.
   const candidates = room && !remembered.some((r) => r.code === room.code)
@@ -460,7 +584,12 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
       await teacherUpdate(doc(db, 'rooms', c), { teacherCheckAt: Date.now() }, hash);
       onLogin(c, snap.data(), hash);
       showToast('선생님 편집 화면에 들어왔어요.');
-    } catch { showToast('비밀번호가 맞지 않아요.'); }
+    } catch (e) {
+      if (e?.code === 'permission-denied') showToast('비밀번호가 맞지 않아요.');
+      else if (e?.code === 'unavailable' || e?.code === 'deadline-exceeded') {
+        showToast('연결이 불안정해요. 인터넷 연결을 확인하고 다시 시도해 주세요.');
+      } else showToast(`로그인 실패: ${e.message || e}`);
+    }
     finally { setBusy(false); }
   };
 
@@ -529,11 +658,8 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
 
   const roomRef = doc(db, 'rooms', room.code);
   const artRef = (id) => doc(db, 'rooms', room.code, 'articles', id);
-  const currentIssue = String(room.issue);
-  const isPastEdit = editIssue !== null && editIssue !== currentIssue;
-  const visibleIssue = isPastEdit ? editIssue : currentIssue;
   const visibleArticles = articles.filter((a) => issueOf(a, room) === visibleIssue);
-  const currentArticles = articles.filter((a) => issueOf(a, room) === currentIssue);
+  const currentArticles = isPastEdit ? [] : visibleArticles;
   const counts = {
     pending: visibleArticles.filter((a) => a.status === 'pending').length,
     approved: visibleArticles.filter((a) => a.status === 'approved').length,
@@ -543,23 +669,31 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
     setEditing(null); setPolish(null); setArchive(null);
     setEditIssue(String(issue) === currentIssue ? null : String(issue));
   };
-  const publishedIssues = [...(room.publishedIssues || [])]
-    .sort((x, y) => Number(x.issue) - Number(y.issue));
-  const approvedCountOf = (issue) =>
-    articles.filter((a) => a.status === 'approved' && issueOf(a, room) === String(issue)).length;
+  const approvedCountOf = (issue) => archiveCounts[String(issue)] ?? '…';
 
   const setStatus = async (a, status) => {
     try { await teacherUpdate(artRef(a.id), { status }, proof); }
     catch (e) { showToast(`변경 실패: ${e.message}`); }
   };
 
-  const move = async (idx, dir) => {
-    const other = visibleArticles[idx + dir];
+  // 순서 변경은 같은 상태 기사끼리 자리를 바꾼다. 전체 목록에서 이웃과 바꾸면
+  // 승인 기사 사이에 검토 중 기사가 끼어 있을 때 지면 순서가 안 바뀐 것처럼 보인다.
+  const sameStatus = (a) => visibleArticles.filter((x) => x.status === a.status);
+  const canMove = (a, dir) => {
+    const same = sameStatus(a);
+    return Boolean(same[same.findIndex((x) => x.id === a.id) + dir]);
+  };
+  const move = async (a, dir) => {
+    const same = sameStatus(a);
+    const other = same[same.findIndex((x) => x.id === a.id) + dir];
     if (!other) return;
-    const a = visibleArticles[idx];
     try {
-      await teacherUpdate(artRef(a.id), { order: other.order }, proof);
-      await teacherUpdate(artRef(other.id), { order: a.order }, proof);
+      if ((a.order ?? 0) === (other.order ?? 0)) {
+        await teacherUpdate(artRef(a.id), { order: (other.order ?? 0) + dir * 0.001 }, proof);
+      } else {
+        await teacherUpdate(artRef(a.id), { order: other.order }, proof);
+        await teacherUpdate(artRef(other.id), { order: a.order }, proof);
+      }
     } catch (e) { showToast(`순서 변경 실패: ${e.message}`); }
   };
 
@@ -709,11 +843,11 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
           </span>
         </div>
         <style>{`@media print { @page { size: ${size} portrait; margin: 10mm; } }`}</style>
+        {archiveLoading && <p className="hint no-print">신문을 불러오는 중이에요…</p>}
         <div className="archive-sheets">
           {sheets.map((sh) => (
             <Sheet key={sh.issue} room={room} issue={sh.issue} date={sh.date} size={size}
-              articles={articles.filter(
-                (a) => a.status === 'approved' && issueOf(a, room) === sh.issue)} />
+              articles={archiveArticles[sh.issue] || []} />
           ))}
         </div>
       </main>
@@ -739,7 +873,7 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
           </div>
         </div>
         {visibleArticles.length === 0 && <p className="hint">{isPastEdit ? `제${visibleIssue}호에 기사가 없어요.` : <>제{currentIssue}호에 아직 제출된 기사가 없어요. 참여 코드 <strong>{room.code}</strong>를 학생들에게 알려 주세요.</>}</p>}
-        {visibleArticles.map((a, i) => (
+        {visibleArticles.map((a) => (
           <article key={a.id} className={`article-row ${a.status}`}>
             <div className="article-head">
               <span className={`badge ${a.status}`}>
@@ -756,8 +890,8 @@ function Teacher({ room, proof, onLogin, onRoomChange, showToast, goPreview }) {
               {a.status !== 'rejected' && <button className="reject-btn" onClick={() => setStatus(a, 'rejected')}>반려</button>}
               <button onClick={() => setEditing({ ...a })}>수정</button>
               <button disabled={busy} onClick={() => runPolish(a)}>AI 다듬기</button>
-              <button onClick={() => move(i, -1)} aria-label="위로">↑</button>
-              <button onClick={() => move(i, 1)} aria-label="아래로">↓</button>
+              <button disabled={!canMove(a, -1)} onClick={() => move(a, -1)} aria-label="위로">↑</button>
+              <button disabled={!canMove(a, 1)} onClick={() => move(a, 1)} aria-label="아래로">↓</button>
               <button className="danger" onClick={() => remove(a)}>삭제</button>
             </div>
             {polish?.id === a.id && (
@@ -894,11 +1028,16 @@ function Preview({ room }) {
   const [size, setSize] = useState(room.size || 'A3');
 
   useEffect(() => {
-    const q = query(collection(db, 'rooms', room.code, 'articles'), orderBy('order'));
+    // 현재 호의 승인 기사만 읽는다. 발행 기록이 아직 없으면 issue 없는 옛 기사도
+    // 현재 호이므로 승인 기사 전체를 읽는다(전부 현재 호 기사다).
+    const col = collection(db, 'rooms', room.code, 'articles');
+    const q = !(room.publishedIssues?.length)
+      ? query(col, where('status', '==', 'approved'))
+      : query(col, where('issue', '==', String(room.issue)),
+          where('status', '==', 'approved'));
     return onSnapshot(q, (snap) =>
-      setArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-        .filter((a) => a.status === 'approved' && issueOf(a, room) === String(room.issue))));
-  }, [room.code, room.issue]);
+      setArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder)));
+  }, [room.code, room.issue, room.publishedIssues?.length]);
 
   return (
     <main>
