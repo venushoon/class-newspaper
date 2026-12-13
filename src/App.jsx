@@ -1809,7 +1809,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             </label>
             <label>발행처 <span className="label-note">학교·학급</span>
               <input value={settingsForm.publisher} maxLength={60}
-                placeholder="예: 햇살초등학교 5학년 2반"
+                placeholder="예: OO초등학교 5학년 2반"
                 onChange={(e) => setSettingsForm({ ...settingsForm, publisher: e.target.value })} />
             </label>
             <label>발행인 <span className="label-note">담임 선생님</span>
