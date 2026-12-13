@@ -99,17 +99,39 @@ const PAGE_SPEC = {
 const linesOf = (text, cpl) => String(text || '').split(/\n+/)
   .reduce((n, p) => n + Math.max(1, Math.ceil(p.length / cpl)), 0);
 
+// 사진 크기(%): 교사가 기사 편집에서 수동 조절한 photoSize가 있으면 그 값을
+// 우선하고, 없으면 기사 길이와 지면 위치(머리기사/일반)로 자동 결정한다.
+// 긴 기사는 사진을 크게 실어도 면이 버티고, 짧은 기사는 사진을 줄여
+// 본문보다 사진만 도드라지지 않게 한다.
+export const PHOTO_SIZE_MIN = 40;
+export const PHOTO_SIZE_MAX = 100;
+export function photoSizeOf(a, kind = 'general') {
+  const manual = Number(a?.photoSize);
+  if (Number.isFinite(manual) && manual >= PHOTO_SIZE_MIN && manual <= PHOTO_SIZE_MAX) {
+    return Math.round(manual);
+  }
+  const chars = String(a?.body || '').replace(/\s/g, '').length;
+  if (kind === 'lead') return chars >= 600 ? 100 : chars >= 300 ? 85 : 70;
+  return chars >= 400 ? 100 : chars >= 250 ? 85 : 70;
+}
+export const hasManualPhotoSize = (a) => {
+  const manual = Number(a?.photoSize);
+  return Number.isFinite(manual) && manual >= PHOTO_SIZE_MIN && manual <= PHOTO_SIZE_MAX;
+};
+
 function articleHeight(a, kind, spec) {
   if (kind === 'lead') {
     return 26 + linesOf(a.title, spec.leadTitleCpl) * 45
       + (a.subtitle ? 30 : 0) + 28
-      + (a.photo ? spec.leadPhoto + (a.photoCaption ? 26 : 0) : 0)
+      + (a.photo ? spec.leadPhoto * (photoSizeOf(a, 'lead') / 100)
+        + (a.photoCaption ? 26 : 0) : 0)
       + linesOf(a.body, spec.leadCpl) * spec.lh + 96; // 인용구 포함
   }
   if (kind === 'general') {
     return 26 + linesOf(a.title, spec.genTitleCpl) * 29
       + (a.subtitle ? 26 : 0) + 26
-      + (a.photo ? spec.genPhoto + (a.photoCaption ? 24 : 0) : 0)
+      + (a.photo ? spec.genPhoto * (photoSizeOf(a, 'general') / 100)
+        + (a.photoCaption ? 24 : 0) : 0)
       + linesOf(a.body, spec.genCpl) * spec.lh + 78; // 인용구 포함
   }
   return linesOf(a.title, spec.shortTitleCpl) * 22
@@ -132,6 +154,7 @@ export function paginateArticles(articles, size) {
       type: String(a.type || '학급 소식'),
       photo: typeof a.photo === 'string' ? a.photo : '',
       photoCaption: String(a.photoCaption || ''),
+      photoSize: hasManualPhotoSize(a) ? Math.round(Number(a.photoSize)) : null,
     }));
   const leadIdx = sorted.findIndex((a) => a.photo) >= 0
     ? sorted.findIndex((a) => a.photo)
@@ -140,9 +163,10 @@ export function paginateArticles(articles, size) {
   const rest = sorted.filter((_, i) => i !== leadIdx);
   const items = [
     ...(lead ? [{ a: lead, kind: 'lead', cost: articleHeight(lead, 'lead', spec) }] : []),
-    ...rest.filter((a) => a.body.replace(/\s/g, '').length >= 150)
+    // 사진 있는 기사는 짧아도 짧은 소식 띠(사진 미표시)로 보내지 않는다.
+    ...rest.filter((a) => a.photo || a.body.replace(/\s/g, '').length >= 150)
       .map((a) => ({ a, kind: 'general', cost: articleHeight(a, 'general', spec) / 2 })),
-    ...rest.filter((a) => a.body.replace(/\s/g, '').length < 150)
+    ...rest.filter((a) => !a.photo && a.body.replace(/\s/g, '').length < 150)
       .map((a) => ({ a, kind: 'short', cost: articleHeight(a, 'short', spec) / 3, strip: true })),
   ];
   const budget = (pageIdx) => (spec.pageH
