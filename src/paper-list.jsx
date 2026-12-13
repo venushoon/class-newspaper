@@ -9,7 +9,7 @@ export const parentLink = (code, issue) => roomLink('view', code, issue);
 // 가정통신문에 붙여넣을 학부모 안내 문구.
 export const parentNoticeText = (room, rec) => {
   const link = parentLink(room.code, rec.issue);
-  return `[${room.name} 제${rec.issue}호 발행 안내]\n`
+  return `[${rec.name || room.name} 제${rec.issue}호 발행 안내]\n`
     + `학부모님, 우리 반 신문 제${rec.issue}호가 발행됐어요. `
     + `아래 링크를 누르면 코드 입력 없이 신문을 보실 수 있어요.\n${link}`;
 };
@@ -182,12 +182,12 @@ export default function PaperList({
               <button type="button" className="paper-thumb-button"
                 aria-label={`제${card.issue}호 ${card.current ? '발행 중' : '발행 완료'} 편집 열기`}
                 onClick={(e) => { e.stopPropagation(); openIssueEdit(card.issue); }}>
-                <span className={`paper-thumb style-${roomSettings.sheetStyle} ${roomSettings.colorMode}`}>
+                <span className={`paper-thumb style-${card.sheetStyle || roomSettings.sheetStyle} ${card.colorMode || roomSettings.colorMode}`}>
                   <span className="paper-thumb-meta">
                     <span>제{card.issue}호</span>
                     <span>{card.date || '날짜 없음'}</span>
                   </span>
-                  <span className="paper-thumb-name">{room.name}</span>
+                  <span className="paper-thumb-name">{card.name || room.name}</span>
                   <span className="paper-thumb-rule" />
                   {thumb ? (
                     <>
