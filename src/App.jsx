@@ -42,7 +42,7 @@ const publishedOf = (room) => asArray(room?.publishedIssues)
 const textOf = (v, fallback = '') => (v == null ? fallback : String(v));
 
 // 렌더 중 예외가 나도 칠판 배경만 남는 빈 화면이 되지 않게 안내를 띄운다.
-class ErrorBoundary extends React.Component {
+export class ErrorBoundary extends React.Component {
   constructor(props) { super(props); this.state = { error: null }; }
   static getDerivedStateFromError(error) { return { error }; }
   componentDidCatch(error) { console.error('화면 오류:', error); }
@@ -477,7 +477,7 @@ export default function App() {
         <Teacher
           key={teacherIntent ? `${teacherIntent.code}-${teacherIntent.nonce}` : 'teacher'}
           room={room} authUser={authUser}
-          initialArchive={teacherIntent?.code === room?.code
+          initialArchive={teacherIntent && room && teacherIntent.code === room.code
             ? teacherIntent.archiveIssue : null}
           onLogin={(code, data, intent) => {
             rememberTeacherRoom(code, data.name);
