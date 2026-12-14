@@ -703,7 +703,9 @@ export default function App() {
   const joinParamCode = paramCode(urlParam('code'));
   const [view, setView] = useState(hasViewParam ? 'public' : 'home');
   const [room, setRoom] = useState(null); // {code, name, issue, date, size, students, status}
-  const [studentName, setStudentName] = useState(session.get('student'));
+  // 학생 이름·방 코드는 저장소에서 복원하지 않는다. 방문할 때마다
+  // 참여 코드를 입력하고 이름을 골라야 기사 쓰기로 들어간다.
+  const [studentName, setStudentName] = useState('');
   const [authUser, setAuthUser] = useState(null);
   const [toast, setToast] = useState('');
   // 방 목록에서 발행한 호를 눌러 들어오면 그 호 지면을 바로 연다.
@@ -735,21 +737,13 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToast(''), 3500);
   };
 
-  // 새로고침해도 방에 남아 있게: 익명/구글 로그인 완료 후 저장된 코드로 방 정보 복원.
-  // 학부모 공개 화면(?view=)에서는 rooms를 절대 조회하지 않는다.
+  // 옛 버전이 저장한 방 코드·학생 이름은 지운다. 새로고침/재방문 시
+  // 코드 입력 없이 기사 쓰기·지면 보기로 들어가지 않게 하기 위해서다.
+  // 초안(cn-draft-*)은 그대로 두어 코드·이름을 다시 넣으면 이어 쓸 수 있다.
   useEffect(() => {
-    if (hasViewParam) return;
-    const code = session.get('code');
-    if (!db || !code) return;
-    let alive = true;
-    ensureAnonymousAuth()
-      .then(() => (alive ? getDoc(doc(db, 'rooms', code)) : null))
-      .then((snap) => {
-        if (alive && snap?.exists()) setRoom({ code, ...snap.data() });
-      })
-      .catch(() => {});
-    return () => { alive = false; };
-  }, [hasViewParam]);
+    session.set('code', '');
+    session.set('student', '');
+  }, []);
 
   // 방 문서를 구독해 발행(호수 변경)·명단 변경이 열려 있는 화면에도 반영되게 한다.
   // rules에서 rooms get이 signedIn()이므로 인증 완료 후 구독을 시작한다.
@@ -770,9 +764,9 @@ export default function App() {
   }, [hasViewParam, roomCode]);
 
   const enterRoom = (code, data, intent) => {
-    session.set('code', code);
-    // 앞서 입장한 학생 이름은 지운다. 학생 입장은 이 뒤에 이름을 다시 넣는다.
-    setStudentName(''); session.set('student', '');
+    // 방 코드·학생 이름은 메모리에만 둔다(저장하면 다음 방문 때
+    // 코드 없이 들어간다). 같은 탭에서 메뉴를 옮기는 동안만 유지된다.
+    setStudentName('');
     setRoom({ code, ...data });
     setTeacherIntent(intent?.archiveIssue
       ? { code, archiveIssue: intent.archiveIssue, nonce: Date.now() }
@@ -781,7 +775,7 @@ export default function App() {
 
   // 목록에서 방을 지우면 열려 있던 방 상태도 비운다.
   const handleRoomDeleted = (code) => {
-    if (room?.code === code) { setRoom(null); session.set('code', ''); }
+    if (room?.code === code) { setRoom(null); setStudentName(''); }
     setTeacherIntent((t) => (t?.code === code ? null : t));
   };
 
@@ -836,14 +830,14 @@ export default function App() {
           }}
           onStudentReady={(code, data, name) => {
             enterRoom(code, data);
-            setStudentName(name); session.set('student', name);
+            setStudentName(name);
             setView('write');
           }}
           showToast={showToast}
           onOpenTeacher={() => setView('teacher')}
         />
       )}
-      {view === 'write' && room && (
+      {view === 'write' && room && studentName && (
         <WriteArticle room={room} studentName={studentName} authUser={authUser}
           showToast={showToast}
           onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
@@ -888,8 +882,8 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
     name: '우리반 신문', issue: '1', date: todaySeoul(), size: 'A3',
   });
   // 참여 코드는 항상 빈칸으로 시작한다. 단, 참여 링크(?code=)로 열었을 때만
-  // 그 코드를 채우고 바로 방을 찾는다. 세션 복원(새로고침 시 방 재입장)은
-  // App 쪽에서 session 코드를 직접 읽으므로 이 입력칸 초기값과 무관하다.
+  // 그 코드를 채우고 바로 방을 찾는다. 새로고침해도 방·이름은 복원되지
+  // 않으므로 코드를 다시 입력해야 한다(초안은 코드·이름 입력 후 복원).
   const [joinCode, setJoinCode] = useState(initialCode || '');
   const [joinRoom, setJoinRoom] = useState(null);
   const [joinName, setJoinName] = useState('');
