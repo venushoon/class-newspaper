@@ -1459,11 +1459,11 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
                 setResubmitId(a.id);
                 setSix({});
                 setType(ARTICLE_TYPES.includes(a.type) ? a.type : ARTICLE_TYPES[0]);
-                setTitle(textOf(a.title));
-                setSubtitle(textOf(a.subtitle));
-                setBody(textOf(a.body));
+                setTitle(textOf(a.title).slice(0, 60));
+                setSubtitle(textOf(a.subtitle).slice(0, 80));
+                setBody(textOf(a.body).slice(0, 5000));
                 setPhoto(typeof a.photo === 'string' && a.photo.startsWith('data:image/') ? a.photo : '');
-                setPhotoCaption(textOf(a.photoCaption));
+                setPhotoCaption(textOf(a.photoCaption).slice(0, 60));
                 setQuote(textOf(a.quote));
                 setUseQuote(a.useQuote === true);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
