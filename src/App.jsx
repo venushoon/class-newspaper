@@ -647,7 +647,7 @@ function GoogleButton({ busy, onClick }) {
 // 기억한 기자실 폴백은 없다. 선생님은 구글 로그인 내 기자실 목록으로만 들어간다.
 // 기자실 카드에서 발행 목록(현재 호 + 발행 완료 호)을 보고, 기자실 정보 수정과
 // 잘못 만든 기자실 삭제까지 할 수 있다. 참여번호는 편집실 참여 안내에서 바꾼다.
-function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', onRoomsLoaded }) {
+function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', onRoomsLoaded, onCreate, autoEnterSingle = false }) {
   const [rooms, setRooms] = useState(null); // null=불러오는 중
   const [listError, setListError] = useState('');
   const [busyCode, setBusyCode] = useState('');
@@ -668,6 +668,8 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
         setRooms(list);
         onRoomsLoaded?.(list.length);
         setListError('');
+        // 기자실이 하나뿐이면 선택 화면 없이 바로 그 기자실 신문 목록으로 들어간다.
+        if (autoEnterSingle && list.length === 1) onEnter(list[0].code, list[0]);
       })
       .catch((e) => {
         if (!alive) return;
@@ -678,7 +680,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
           : `내 기자실 목록 불러오기 실패: ${e.message}`);
       });
     return () => { alive = false; };
-  }, [uid, onRoomsLoaded]);
+  }, [uid, onRoomsLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const startEdit = (r) => {
     setDeletingCode(''); setConfirmName('');
@@ -784,59 +786,66 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
     } finally { setBusyCode(''); }
   };
 
+  // 기자실 하나뿐이라 바로 들어가는 중에는 선택 목록을 잠깐 보여 주지 않는다.
+  const autoEntering = autoEnterSingle && rooms !== null && rooms.length === 1 && !listError;
   return (
     <div className="my-rooms">
-      <h3>내 기자실</h3>
+      <div className="my-rooms-head">
+        <h3>내 기자실</h3>
+        {onCreate && !autoEntering && (
+          <button type="button" className="my-rooms-create" onClick={onCreate}>
+            새 기자실 만들기
+          </button>
+        )}
+      </div>
       {rooms === null && <p className="hint">내 기자실을 불러오는 중이에요…</p>}
+      {autoEntering && <p className="hint">기자실을 여는 중이에요…</p>}
       {listError && <p className="hint">{listError}</p>}
       {rooms !== null && !listError && rooms.length === 0 && (
         <p className="hint">아직 만든 기자실이 없어요. 아래에서 새 기자실을 만들어 주세요.</p>
       )}
-      {(rooms || []).map((r) => {
+      {!autoEntering && (rooms || []).map((r) => {
         const published = publishedOf(r);
         const busy = busyCode === r.code;
         return (
           <div key={r.code} className={`my-room-card${r.code === currentCode ? ' current' : ''}`}>
-            <div className="my-room-head">
-              <strong>{r.name}</strong>
+            <div className="my-room-line">
+              <strong className="my-room-name" title={r.name}>{r.name}</strong>
               {r.code === currentCode && <span className="badge approved">지금 편집 중</span>}
               <span className="my-room-meta">
-                {r.size || 'A3'} · 학생 {studentsOf(r).length}명
+                {r.size || 'A3'} · 학생 {studentsOf(r).length}명 · 제{r.issue}호
+                {r.date ? ` (${r.date})` : ''}
               </span>
+              <div className="my-room-actions">
+                <button type="button" className="primary" disabled={busy}
+                  title={r.code === currentCode ? '지금 이 기자실 신문 목록으로' : '이 기자실 신문 목록으로'}
+                  onClick={() => onEnter(r.code, r)}>신문 목록</button>
+                <button type="button" disabled={busy}
+                  onClick={() => (editingCode === r.code
+                    ? (setEditingCode(''), setEditForm(null)) : startEdit(r))}>
+                  {editingCode === r.code ? '수정 닫기' : '정보 수정'}
+                </button>
+                <button type="button" className="danger" disabled={busy}
+                  onClick={() => {
+                    setEditingCode(''); setEditForm(null); setConfirmName('');
+                    setDeletingCode(deletingCode === r.code ? '' : r.code);
+                  }}>
+                  {deletingCode === r.code ? '삭제 닫기' : '삭제'}
+                </button>
+              </div>
             </div>
-            <p className="my-room-current">
-              지금 만드는 중: <strong>제{r.issue}호</strong>{r.date ? ` (${r.date})` : ''}
-            </p>
-            <div className="issue-list">
-              <span className="issue-list-label">발행한 신문</span>
-              {published.length === 0
-                ? <span className="hint">아직 없어요. 제{r.issue}호를 발행하면 여기에 쌓여요.</span>
-                : published.map((rec) => (
+            {published.length > 0 && (
+              <div className="issue-list">
+                <span className="issue-list-label">발행한 신문</span>
+                {published.map((rec) => (
                   <button key={rec.issue} type="button" className="issue-chip"
                     disabled={busy}
                     onClick={() => onEnter(r.code, r, { archiveIssue: String(rec.issue) })}>
                     제{rec.issue}호{rec.date ? ` · ${rec.date}` : ''}
                   </button>
                 ))}
-            </div>
-            <div className="my-room-actions">
-              <button type="button" className="primary" disabled={busy}
-                onClick={() => onEnter(r.code, r)}>
-                {r.code === currentCode ? '지금 이 기자실 · 신문 목록으로' : currentCode ? '이 기자실으로 전환' : '기자실 열기'}
-              </button>
-              <button type="button" disabled={busy}
-                onClick={() => (editingCode === r.code
-                  ? (setEditingCode(''), setEditForm(null)) : startEdit(r))}>
-                {editingCode === r.code ? '수정 닫기' : '기자실 정보 수정'}
-              </button>
-              <button type="button" className="danger" disabled={busy}
-                onClick={() => {
-                  setEditingCode(''); setEditForm(null); setConfirmName('');
-                  setDeletingCode(deletingCode === r.code ? '' : r.code);
-                }}>
-                {deletingCode === r.code ? '삭제 닫기' : '기자실 삭제'}
-              </button>
-            </div>
+              </div>
+            )}
             {editingCode === r.code && editForm && (
               <div className="room-edit-form">
                 <label>신문 이름
@@ -2863,12 +2872,12 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         <div className="teacher-shell">
           <aside className="teacher-menu no-print">
             <nav className="side-menu" aria-label="편집실 메뉴">
-              {[['papers', '신문 목록'], ['articles', '기사 검토'], ['roster', '명단'],
-                ['invite', '참여 안내'], ['ai', 'AI 설정'],
-                ['rooms', '내 기자실']].map(([key, label]) => (
+              {[['rooms', '내 기자실'], ['papers', '신문 목록'], ['articles', '기사 검토'],
+                ['roster', '명단'], ['invite', '참여 안내'],
+                ['ai', 'AI 설정']].map(([key, label]) => (
                 <button key={key} type="button"
                   aria-current={key === 'rooms' ? 'page' : undefined}
-                  className={key === 'rooms' ? 'on' : ''}
+                  className={`${key === 'rooms' ? 'on side-menu-small' : ''}`}
                   title={key === 'rooms' ? undefined : '기자실을 먼저 열어 주세요'}
                   onClick={() => {
                     if (key !== 'rooms') {
@@ -2904,13 +2913,11 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                 기자실을 골라 편집실을 열면 왼쪽 메뉴의 신문 목록·기사 검토·명단·참여 안내를 쓸 수 있어요.
               </p>
               <MyRooms authUser={authUser} showToast={showToast} onEnter={onLogin}
-                onDeleted={onRoomDeleted} onRoomsLoaded={setRoomCount} />
-              {roomCount !== null && (roomCount === 0 || showCreate ? (
+                onDeleted={onRoomDeleted} onRoomsLoaded={setRoomCount} autoEnterSingle
+                onCreate={roomCount === 0 || showCreate ? undefined : () => setShowCreate(true)} />
+              {roomCount !== null && (roomCount === 0 || showCreate) && (
                 <CreateRoomForm authUser={authUser} showToast={showToast} onRoomReady={onLogin} />
-              ) : (
-                <button type="button" className="primary"
-                  onClick={() => setShowCreate(true)}>새 기자실 만들기</button>
-              ))}
+              )}
             </main>
           </div>
         </div>
@@ -3663,12 +3670,12 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       <div className="teacher-shell">
       <aside className="teacher-menu no-print">
         <nav className="side-menu" aria-label="편집실 메뉴">
-          {[['papers', '신문 목록'],
+          {[['rooms', '내 기자실'], ['papers', '신문 목록'],
             ['articles', '기사 검토'],
             ['roster', '명단'], ['invite', '참여 안내'],
-            ['ai', 'AI 설정'], ['rooms', '내 기자실']].map(([key, label]) => (
+            ['ai', 'AI 설정']].map(([key, label]) => (
             <button key={key} type="button" aria-current={tab === key ? 'page' : undefined}
-              className={tab === key ? 'on' : ''}
+              className={`${tab === key ? 'on' : ''}${key === 'rooms' ? ' side-menu-small' : ''}`}
               onClick={() => setTab(key)}>
               {label}
             </button>
@@ -4172,18 +4179,15 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       )}
       {tab === 'rooms' && (
         <main className="card rooms-card">
-          <h2>내 기자실</h2>
           <p className="hint">
             기자실을 골라 전환하거나, 기자실 정보를 고치거나, 잘못 만든 기자실을 지울 수 있어요.
           </p>
           <MyRooms authUser={authUser} showToast={showToast} currentCode={room.code}
-            onEnter={switchRoom} onDeleted={onRoomDeleted} />
-          {showCreate ? (
+            onEnter={switchRoom} onDeleted={onRoomDeleted}
+            onCreate={showCreate ? undefined : () => setShowCreate(true)} />
+          {showCreate && (
             <CreateRoomForm authUser={authUser} showToast={showToast}
               onRoomReady={(code, data) => { setShowCreate(false); switchRoom(code, data); }} />
-          ) : (
-            <button type="button" className="primary"
-              onClick={() => setShowCreate(true)}>새 기자실 만들기</button>
           )}
         </main>
       )}

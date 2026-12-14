@@ -2803,3 +2803,93 @@ html { scrollbar-gutter: stable; }
   }
   .sheet .selected-element { outline: none; }
 }
+
+/* ============================================================
+   내 기자실 개편: 한 줄 목록 + 작은 버튼, 사이드메뉴 맨 위
+   ============================================================ */
+.my-rooms-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap;
+}
+.my-rooms-head h3 { margin: 6px 0; }
+.my-rooms-create {
+  min-height: 40px; padding: 0 14px; font-size: 14px; white-space: nowrap;
+  background: transparent; color: var(--chalk);
+  border: 2px solid rgba(255, 253, 240, .55); box-shadow: none;
+}
+.my-rooms-create:hover:not(:disabled) { border-color: var(--chalk); }
+.my-room-card { padding: 10px 14px; }
+.my-room-card.current { outline-width: 2px; }
+.my-room-line {
+  display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap;
+  min-width: 0;
+}
+.my-room-name {
+  font-size: 17px; min-width: 0; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.my-room-line .badge { flex: none; margin-left: 0; }
+.my-room-line .my-room-meta { flex: none; }
+.my-room-line .my-room-actions {
+  margin: 0 0 0 auto; flex: none; flex-wrap: nowrap;
+  align-items: center; gap: 6px;
+}
+.my-room-line .my-room-actions > button {
+  flex: none; min-height: 40px; height: 40px;
+  padding: 0 13px; font-size: 13.5px; white-space: nowrap;
+}
+.my-room-line .my-room-actions > button.danger { margin-left: 10px; }
+.my-room-card .issue-list { margin-top: 8px; }
+.my-room-card .issue-chip { min-height: 36px; padding: 0 11px; font-size: 13px; }
+.room-edit-form .my-room-actions,
+.room-delete-form .my-room-actions { margin-top: 12px; }
+.room-edit-form .my-room-actions > button,
+.room-delete-form .my-room-actions > button {
+  flex: 0 1 auto; min-height: 42px; padding: 0 16px;
+}
+
+/* 사이드메뉴: 내 기자실은 맨 위에 작게, 자주 쓰는 메뉴는 아래 크게 */
+.side-menu button.side-menu-small {
+  min-height: 38px; font-size: 16px; padding: 0 16px;
+  border-bottom: 1.5px dashed rgba(255, 253, 240, .35);
+  border-radius: 6px 6px 0 0; margin-bottom: 2px;
+}
+.side-menu button.side-menu-small.on { border-bottom-color: var(--ink); }
+
+@media (max-width: 860px) {
+  /* 모바일: 내 기자실은 맨 위 한 줄 전체, 나머지 5개는 2열(마지막은 전폭) */
+  .side-menu button.side-menu-small {
+    grid-column: 1 / -1; justify-content: flex-start; text-align: left;
+    min-height: 40px; font-size: 16px; padding: 0 14px;
+  }
+  .side-menu button:last-child { grid-column: 1 / -1; }
+}
+@media (max-width: 640px) {
+  .my-room-card { padding: 10px 12px; }
+  .my-room-line { gap: 4px 10px; }
+  .my-room-name { flex: 1 1 auto; }
+  .my-room-line .my-room-meta { flex: 1 1 100%; order: 3; }
+  .my-room-line .my-room-actions {
+    order: 4; flex: 1 1 100%; margin-left: 0; flex-wrap: wrap;
+  }
+  .my-room-line .my-room-actions > button { flex: 1 1 0; padding: 0 8px; }
+  .my-room-line .my-room-actions > button.danger { flex: 0 1 auto; margin-left: 6px; }
+  .my-rooms-create { min-height: 40px; }
+}
+
+/* 옛 전폭 규칙(.my-room-actions:has…)보다 우선해 작은 버튼 유지 */
+.my-room-card .my-room-line .my-room-actions > button.primary:first-child,
+.my-room-card .my-room-line .my-room-actions > button:not(.primary:first-child) {
+  flex: none;
+}
+.my-room-card .room-edit-form .my-room-actions > button,
+.my-room-card .room-delete-form .my-room-actions > button {
+  flex: 0 1 auto;
+}
+@media (max-width: 640px) {
+  .my-room-card .my-room-line .my-room-actions > button.primary:first-child,
+  .my-room-card .my-room-line .my-room-actions > button:not(.primary:first-child) {
+    flex: 1 1 0;
+  }
+  .my-room-card .my-room-line .my-room-actions > button.danger { flex: 0 1 auto; }
+}
