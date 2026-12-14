@@ -1,7 +1,8 @@
 // 공용 도우미: 방 코드, 사진 압축, Gemini 다듬기, 날짜
 
 export function makeRoomCode(length = 8) {
-  // 헷갈리는 0/1은 빼고 숫자 코드. 새 방은 8자리(기존 6자리 방도 입장 가능).
+  // 방 문서 ID용 내부 번호. 헷갈리는 0/1은 빼고 8자리 숫자로 만든다.
+// 학생 입장은 참여번호(joinCodes 매핑)로만 하고 이 번호는 쓰지 않는다.
   const digits = '23456789';
   let code = '';
   const rand = new Uint32Array(length);

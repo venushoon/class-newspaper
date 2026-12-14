@@ -377,10 +377,16 @@ textarea { line-height: 1.65; resize: vertical; }
 .teacher-login::before { background: rgba(255, 253, 240, .35); }
 .teacher-login .role-tag { background: transparent; color: var(--chalk); border-color: var(--chalk); }
 .teacher-login h2 { color: var(--chalk); text-decoration-color: var(--pencil); }
-.teacher-login input {
+.teacher-login input, .teacher-login select {
   background: rgba(255, 253, 240, .08); color: var(--chalk);
   border-color: rgba(255, 253, 240, .45);
 }
+.teacher-login select option { color: var(--ink); }
+.teacher-login label { font-size: 14px; }
+.teacher-login .hint { color: rgba(255, 253, 240, .75); }
+.create-room-form { margin-top: 10px; }
+.create-room-form .row { flex-wrap: wrap; }
+.create-room-form .row label { flex: 1 1 118px; min-width: 0; }
 .teacher-login .primary { background: var(--chalk); width: 100%; }
 
 .login-hint { color: rgba(255, 253, 240, .75); margin: 12px 0 0; }
@@ -405,25 +411,10 @@ textarea { line-height: 1.65; resize: vertical; }
   padding: 5px 11px; font-size: 13.5px; white-space: nowrap;
 }
 .my-rooms { margin: 14px 0 6px; }
-.my-rooms h3, .role-teacher h3 {
+.my-rooms h3, .role-teacher h3, .teacher-login h3 {
   font-family: var(--display); font-size: 21px; color: var(--chalk);
   margin: 16px 0 6px;
 }
-.my-room-pick {
-  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px;
-  width: 100%; text-align: left; margin-top: 8px;
-  background: rgba(255, 253, 240, .08); color: var(--chalk);
-  border-color: rgba(255, 253, 240, .45); box-shadow: none;
-}
-.my-room-pick:hover:not(:disabled) {
-  background: var(--chalk); color: var(--ink); border-color: var(--ink);
-  box-shadow: 2px 2px 0 var(--ink);
-}
-.my-room-pick strong { font-size: 17px; overflow-wrap: break-word; }
-.my-room-pick span { font-size: 13px; opacity: .75; white-space: nowrap; }
-.code-entry { margin-top: 16px; }
-.code-entry .row { flex-wrap: nowrap; }
-.code-entry .row button { white-space: nowrap; align-self: end; }
 .teacher-chip {
   white-space: nowrap; max-width: 100%; min-width: 0;
   overflow: hidden; text-overflow: ellipsis;
@@ -485,7 +476,7 @@ img { max-width: 100%; }
 .body-preview, .sheet p, .subtitle { overflow-wrap: break-word; }
 
 /* 학생 입장: 참여번호+이름 입력칸은 카드 폭에 맞추고 버튼은 안 깨지게 */
-.teacher-login .row { flex-wrap: nowrap; }
+.teacher-login .row { flex-wrap: wrap; }
 .role-student .code-input { width: 100%; height: 62px; }
 /* 참여번호는 한글·특수기호 혼합이라 숫자 코드용 넓은 자간을 줄인다 */
 .join-code-input { letter-spacing: 2px; font-size: 26px; }
