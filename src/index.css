@@ -2250,3 +2250,77 @@ main:not(.card) > .hint { color: rgba(255, 253, 240, .85); }
   .template-gallery, .template-toggle { display: none !important; }
   .preview-layout.gallery-open { display: block; }
 }
+
+/* ============================================================
+   미리보기 도구줄 전수 정렬 (2026-12-15)
+   크기·검토 중 포함·템플릿·인쇄·안내·닫기(지난호 편집·학부모
+   보기 포함)를 높이 40px 하나로 통일하고 지면 너비 양끝에 맞춘다.
+   설명 문구는 화면에서 빼고 title 툴팁으로 옮겼다.
+   ============================================================ */
+.preview-tools {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: 8px; width: 100%; margin: 0 auto 14px;
+}
+.preview-tools > label {
+  display: inline-flex; align-items: center; gap: 8px;
+  height: 40px; margin: 0; flex: 0 0 auto;
+  font-size: 14.5px; font-weight: 700; white-space: nowrap;
+}
+.preview-tools select {
+  height: 40px; min-height: 40px; width: auto; min-width: 0;
+  margin: 0; padding: 0 32px 0 12px; font-size: 14.5px;
+}
+.preview-tools > button,
+.preview-tools > .primary,
+.preview-tools > .pending-toggle,
+.preview-tools > .template-toggle,
+.preview-tools > .preview-help,
+.preview-tools > .preview-close,
+.archive-tools > button {
+  height: 40px; min-height: 40px; flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0 16px; font-size: 14.5px; line-height: 1.2;
+  white-space: nowrap;
+}
+/* 인쇄부터 오른쪽 끝 그룹으로: 지면 오른쪽 모서리와 맞춘다 */
+.preview-tools > .primary { margin-left: auto; }
+.preview-tools > .preview-close { margin-left: 0; }
+.preview-tools > .hint {
+  display: inline-flex; align-items: center; height: 40px;
+  flex: 0 1 auto; min-width: 0; padding: 0; font-size: 14.5px;
+  font-weight: 700; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+@media (max-width: 640px) {
+  /* 줄바꿈해도 2열 반반으로 가지런히, 마지막 버튼은 남은 폭을 채운다 */
+  .preview-tools > label { flex: 1 1 100%; }
+  .preview-tools select { flex: 1 1 auto; width: auto; }
+  .preview-tools > button,
+  .preview-tools > .primary,
+  .preview-tools > .pending-toggle,
+  .preview-tools > .template-toggle,
+  .preview-tools > .preview-help,
+  .preview-tools > .preview-close {
+    flex: 1 1 calc(50% - 4px); height: 40px; min-height: 40px;
+    margin-left: 0; padding: 0 8px;
+  }
+  .preview-tools > .hint { flex: 1 1 100%; }
+}
+
+/* 사진 설정 머리줄: 설명 힌트를 뺀 자리를 버튼 오른쪽 정렬로 메운다 */
+.photo-size-head .hint { flex: 0 1 auto; }
+.photo-size-head button:first-of-type { margin-left: auto; }
+.photo-size-numbers .hint { display: none; }
+
+/* 템플릿 갤러리 머리: 설명을 뺐으니 닫기를 오른쪽 끝에 */
+.template-gallery-head { align-items: center; }
+.template-gallery-close { margin-left: auto; }
+
+/* 면별 템플릿 선택: 면이 많아도 줄바꿈해 가지런히 */
+.template-target { flex-wrap: wrap; gap: 6px; }
+.template-target button { flex: 1 1 calc(33.333% - 4px); min-width: 0; }
+.template-target button small {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.layout-row > strong { flex-basis: 110px; }
+.layout-row > strong small { font-weight: 400; color: var(--muted); }

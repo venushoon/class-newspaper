@@ -16,7 +16,7 @@ import {
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
   photoSizeOf, hasManualPhotoSize, PHOTO_SIZE_MIN, PHOTO_SIZE_MAX,
   photoPosOf, hasManualPhotoPos, photoWidthOf, photoSideWidthOf,
-  densityOf, columnsOf, layoutOf, TEMPLATES, templateOf, hasTemplate,
+  densityOf, columnsOf, layoutOf, pageLayoutsOf, TEMPLATES, templateOf, hasTemplate,
 } from './lib.js';
 
 const ARTICLE_TYPES = ['학급 소식', '인터뷰', '자유 기사'];
@@ -67,6 +67,9 @@ const snapshotOf = (r) => {
   if ([2, 3].includes(Number(r?.columnsRest))) snap.columnsRest = Number(r.columnsRest);
   if (hasTemplate(r?.templateFirst)) snap.templateFirst = r.templateFirst;
   if (hasTemplate(r?.templateRest)) snap.templateRest = r.templateRest;
+  if (Array.isArray(r?.pageLayouts) && r.pageLayouts.length > 0) {
+    snap.pageLayouts = pageLayoutsOf(r);
+  }
   if (typeof r?.publisher === 'string') snap.publisher = r.publisher.slice(0, 60);
   if (typeof r?.editorName === 'string') snap.editorName = r.editorName.slice(0, 40);
   if (typeof r?.editorNote === 'string') snap.editorNote = r.editorNote.slice(0, 1000);
@@ -92,22 +95,26 @@ const SHEET_STYLES = [
   ['times', 'Times', '블랙레터 제호'],
 ];
 const sizeOf = (v) => (['A2', 'A3', 'A4'].includes(v) ? v : 'A3');
-const settingsOf = (room) => ({
-  sheetStyle: ['classic', 'modern', 'times'].includes(room?.sheetStyle)
-    ? room.sheetStyle : 'classic',
-  colorMode: room?.colorMode === 'mono' ? 'mono' : 'color',
-  language: room?.language === 'en' ? 'en' : 'ko',
-  publisher: textOf(room?.publisher).slice(0, 60),
-  editorName: textOf(room?.editorName).slice(0, 40),
-  editorNote: textOf(room?.editorNote).slice(0, 1000),
-  acceptingArticles: room?.acceptingArticles !== false,
-  densityFirst: densityOf(room?.densityFirst),
-  columnsFirst: columnsOf(room?.columnsFirst),
-  densityRest: densityOf(room?.densityRest),
-  columnsRest: columnsOf(room?.columnsRest),
-  templateFirst: hasTemplate(room?.templateFirst) ? room.templateFirst : 'classic',
-  templateRest: hasTemplate(room?.templateRest) ? room.templateRest : 'classic',
-});
+const settingsOf = (room) => {
+  const pageLayouts = pageLayoutsOf(room);
+  const first = pageLayouts[0];
+  const rest = pageLayouts[1] || first;
+  return {
+    sheetStyle: ['classic', 'modern', 'times'].includes(room?.sheetStyle)
+      ? room.sheetStyle : 'classic',
+    colorMode: room?.colorMode === 'mono' ? 'mono' : 'color',
+    language: room?.language === 'en' ? 'en' : 'ko',
+    publisher: textOf(room?.publisher).slice(0, 60),
+    editorName: textOf(room?.editorName).slice(0, 40),
+    editorNote: textOf(room?.editorNote).slice(0, 1000),
+    acceptingArticles: room?.acceptingArticles !== false,
+    pageLayouts,
+    // 옛 필드는 면별 배열에서 파생해 함께 저장한다(규칙 게시 전 폴백·구형 호환).
+    densityFirst: first.density, columnsFirst: first.columns,
+    densityRest: rest.density, columnsRest: rest.columns,
+    templateFirst: first.template, templateRest: rest.template,
+  };
+};
 // 참여번호: 선생님이 직접 정한다(영어·한글·숫자·특수기호 혼합, 공백 없이 4~20자).
 // 기자실 문서 ID(내부 번호)와 분리해 joinCodes 매핑으로 조회하므로, 참여번호를
 // 바꿔도 기자실 문서·기사는 그대로고 매핑 교체만으로 옛 번호가 즉시 무효가 된다.
@@ -268,6 +275,7 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
     columnsRest: columnsOf(record.columnsRest),
     templateFirst: hasTemplate(record.templateFirst) ? record.templateFirst : 'classic',
     templateRest: hasTemplate(record.templateRest) ? record.templateRest : 'classic',
+    pageLayouts: pageLayoutsOf(record),
     ready: false,
     updatedAt: serverTimestamp(),
   };
@@ -279,7 +287,7 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
     if (e?.code !== 'permission-denied') throw e;
     const {
       densityFirst, columnsFirst, densityRest, columnsRest,
-      templateFirst, templateRest, ...restMeta
+      templateFirst, templateRest, pageLayouts, ...restMeta
     } = pubMeta;
     await setDoc(pubRef, restMeta);
   }
@@ -380,6 +388,7 @@ async function publishIssue(room, articles, ownerUid, showToast) {
     densityFirst: snapSettings.densityFirst, columnsFirst: snapSettings.columnsFirst,
     densityRest: snapSettings.densityRest, columnsRest: snapSettings.columnsRest,
     templateFirst: snapSettings.templateFirst, templateRest: snapSettings.templateRest,
+    pageLayouts: snapSettings.pageLayouts,
   };
   const pubId = await writePublicIssueSnapshot({
     ownerUid,
@@ -1890,7 +1899,8 @@ function PhotoSizeNumberInputs({ editing, setEditing }) {
   };
   const heightPct = ratio ? Math.round(size * ratio) : null;
   return (
-    <div className="row wrap photo-size-numbers">
+    <div className="row wrap photo-size-numbers"
+      title={`가로를 넣으면 세로는 사진 비율대로 자동 계산돼요 (${PHOTO_SIZE_MIN}~${PHOTO_SIZE_MAX}%)`}>
       <label>가로
         <input type="number" min={PHOTO_SIZE_MIN} max={PHOTO_SIZE_MAX} step={1}
           aria-label="사진 가로 크기 퍼센트" value={text}
@@ -1908,9 +1918,6 @@ function PhotoSizeNumberInputs({ editing, setEditing }) {
           value={heightPct ?? ''} placeholder="자동" />
         %
       </label>
-      <span className="hint">
-        가로를 넣으면 세로는 사진 비율대로 자동 계산돼요 ({PHOTO_SIZE_MIN}~{PHOTO_SIZE_MAX}%).
-      </span>
     </div>
   );
 }
@@ -2618,6 +2625,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           ? pastRecord.templateFirst : roomSettings.templateFirst,
         templateRest: hasTemplate(pastRecord.templateRest)
           ? pastRecord.templateRest : roomSettings.templateRest,
+        pageLayouts: pageLayoutsOf(
+          Array.isArray(pastRecord.pageLayouts) ? pastRecord : roomSettings),
         acceptingArticles: roomSettings.acceptingArticles,
       });
     } else {
@@ -2638,6 +2647,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       // 지난호 스냅샷만 고친다. 현재 호 기자실 설정·기사 접수 상태는 그대로다.
       const name = (f.name || '').trim().slice(0, 40);
       if (!name) { showToast('신문 이름을 입력해 주세요.'); return; }
+      const layouts = pageLayoutsOf(f);
       const nextPublished = publishedIssues.map((r) => (String(r.issue) === visibleIssue
         ? {
           ...r, date: f.date, name, size: f.size,
@@ -2645,10 +2655,12 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           publisher: f.publisher.trim().slice(0, 60),
           editorName: f.editorName.trim().slice(0, 40),
           editorNote: f.editorNote.trim().slice(0, 1000),
-          densityFirst: densityOf(f.densityFirst), columnsFirst: columnsOf(f.columnsFirst),
-          densityRest: densityOf(f.densityRest), columnsRest: columnsOf(f.columnsRest),
-          templateFirst: hasTemplate(f.templateFirst) ? f.templateFirst : 'classic',
-          templateRest: hasTemplate(f.templateRest) ? f.templateRest : 'classic',
+          densityFirst: layouts[0].density, columnsFirst: layouts[0].columns,
+          densityRest: (layouts[1] || layouts[0]).density,
+          columnsRest: (layouts[1] || layouts[0]).columns,
+          templateFirst: layouts[0].template,
+          templateRest: (layouts[1] || layouts[0]).template,
+          pageLayouts: layouts,
         }
         : r));
       setBusy(true);
@@ -2677,16 +2689,19 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         && !confirm(`제${currentIssue}호 기사 ${moveCount}건을 제${f.issue}호로 함께 옮겨요. `
           + '발행으로 호수를 올리는 게 안전해요. 그래도 바꿀까요?')) return;
     }
+    const layouts = pageLayoutsOf(f);
     const data = {
       date: f.date, issue: f.issue, size: f.size,
       sheetStyle: f.sheetStyle, colorMode: f.colorMode, language: f.language,
       publisher: f.publisher.trim().slice(0, 60),
       editorName: f.editorName.trim().slice(0, 40),
       editorNote: f.editorNote.trim().slice(0, 1000),
-      densityFirst: densityOf(f.densityFirst), columnsFirst: columnsOf(f.columnsFirst),
-      densityRest: densityOf(f.densityRest), columnsRest: columnsOf(f.columnsRest),
-      templateFirst: hasTemplate(f.templateFirst) ? f.templateFirst : 'classic',
-      templateRest: hasTemplate(f.templateRest) ? f.templateRest : 'classic',
+      densityFirst: layouts[0].density, columnsFirst: layouts[0].columns,
+      densityRest: (layouts[1] || layouts[0]).density,
+      columnsRest: (layouts[1] || layouts[0]).columns,
+      templateFirst: layouts[0].template,
+      templateRest: (layouts[1] || layouts[0]).template,
+      pageLayouts: layouts,
       acceptingArticles: f.acceptingArticles,
     };
     setBusy(true);
@@ -2703,7 +2718,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         try {
           const {
             densityFirst, columnsFirst, densityRest, columnsRest,
-            templateFirst, templateRest, ...restData
+            templateFirst, templateRest, pageLayouts, ...restData
           } = data;
           await writeDoc(roomRef, restData);
           onRoomChange(restData);
@@ -2999,12 +3014,13 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                       <input value={editing.photoCaption || ''} maxLength={60}
                         onChange={(e) => setEditing({ ...editing, photoCaption: e.target.value })} />
                     </label>
-                    <div className="row wrap photo-size-head">
+                    <div className="row wrap photo-size-head"
+                      title="자동은 기사 길이에 따라 크기가 정해져요. 슬라이더·숫자 입력·미리보기 사진 꼭지점 끌기로 직접 바꿀 수도 있어요">
                       <strong>사진 크기</strong>
                       <span className="hint">
                         {hasManualPhotoSize(editing)
                           ? `수동 ${Math.round(Number(editing.photoSize))}%`
-                          : `자동 ${photoSizeOf(editing, 'general')}% (기사 길이에 따라 정해져요)`}
+                          : `자동 ${photoSizeOf(editing, 'general')}%`}
                       </span>
                       <button type="button" className={hasManualPhotoSize(editing) ? '' : 'primary'}
                         aria-pressed={!hasManualPhotoSize(editing)}
@@ -3023,13 +3039,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                       value={photoSizeOf(editing, 'general')}
                       onChange={(e) => setEditing({ ...editing, photoSize: Number(e.target.value) })} />
                     <PhotoSizeNumberInputs editing={editing} setEditing={setEditing} />
-                    <div className="row wrap photo-size-head">
+                    <div className="row wrap photo-size-head"
+                      title="자동은 머리기사는 위, 일반 기사는 오른쪽 옆에 실려요. 왼쪽·오른쪽은 본문이 사진 옆으로 흘러요">
                       <strong>사진 위치</strong>
-                      <span className="hint">
-                        {hasManualPhotoPos(editing)
-                          ? '고른 위치로 실려요'
-                          : '자동: 머리기사는 위, 일반 기사는 오른쪽 옆'}
-                      </span>
                       <button type="button" className={hasManualPhotoPos(editing) ? '' : 'primary'}
                         aria-pressed={!hasManualPhotoPos(editing)}
                         onClick={() => setEditing({ ...editing, photoPos: null })}>자동</button>
@@ -3042,7 +3054,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                         </button>
                       ))}
                     </div>
-                    <div className="photo-pos-preview">
+                    <div className="photo-pos-preview"
+                      title="왼쪽·오른쪽은 본문이 사진 옆으로 흘러요. 지면 비율과 쪽 나눔 높이에 반영되고, 저장해야 적용돼요">
                       <figure className={`article-photo pos-${photoPosOf(editing, 'general')}`}
                         style={{ width: `${photoWidthOf(editing, 'general')}%` }}>
                         <img src={editing.photo} alt={editing.photoCaption || '기사 사진'} />
@@ -3050,7 +3063,6 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                       </figure>
                       <p>{textOf(editing.body).slice(0, 220) || '본문이 사진 옆으로 흘러요. 왼쪽에 두면 본문이 오른쪽으로, 오른쪽에 두면 본문이 왼쪽으로 흘러요.'}</p>
                     </div>
-                    <p className="hint">왼쪽·오른쪽은 본문이 사진 옆으로 흘러요. 지면 비율과 쪽 나눔 높이에 반영되고, 저장해야 적용돼요.</p>
                   </div>
                 )}
                 <div className="row">
@@ -3066,8 +3078,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           ? <button className="primary big" onClick={() => openArchive(visibleIssue, 'articles')}>제{visibleIssue}호 미리보기</button>
           : (
             <div className="row wrap preview-entry">
-              <button className="primary big" onClick={() => goPreview('articles')}>미리보기</button>
-              <span className="hint">미리보기 화면에서 인쇄와 검토 중 기사 포함을 고를 수 있어요. 인쇄·PDF와 학생용 보기에는 승인 기사만 나가요.</span>
+              <button className="primary big" onClick={() => goPreview('articles')}
+                title="미리보기 화면에서 인쇄와 검토 중 기사 포함을 고를 수 있어요. 인쇄·PDF와 학생용 보기에는 승인 기사만 나가요">미리보기</button>
             </div>
           )}
         {!isPastEdit && (
@@ -3306,35 +3318,44 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
 
           <h3>지면 템플릿</h3>
           <p className="hint">
-            템플릿은 미리보기 화면의 '템플릿' 버튼에서 예시를 보고 골라요.
-            지금 1면은 <strong>{templateOf(settingsForm.templateFirst).name}</strong>,
-            2면부터는 <strong>{templateOf(settingsForm.templateRest).name}</strong>이에요.
+            템플릿은 미리보기 화면에서 면(1면, 2면, 3면…)을 골라 예시를 보고 정해요.
+            지금은 {pageLayoutsOf(settingsForm).map((entry, i) => (
+              `${i + 1}면 ${templateOf(entry.template).name}`)).join(' · ')}이에요.
+            쪽이 늘면 새 면은 마지막 면 템플릿을 따르고,
             발행하면 그 호 템플릿으로 저장돼 지난호는 그때 모습으로 남아요.
           </p>
           <details className="layout-details">
-            <summary>세부 조절 (밀도 · 단 수)</summary>
-            <p className="hint">템플릿을 고르면 밀도와 단 수가 함께 정해져요. 여기서만 따로 바꿀 수도 있어요.</p>
-            {[['densityFirst', 'columnsFirst', '1면'], ['densityRest', 'columnsRest', '2면부터']].map(([dKey, cKey, label]) => (
-              <div key={dKey} className="layout-row">
-                <strong>{label}</strong>
-                <div className="segmented" role="group" aria-label={`${label} 밀도`}>
-                  {[['roomy', '여유 있게'], ['normal', '보통'], ['compact', '촘촘하게']].map(([key, text]) => (
-                    <button key={key} type="button"
-                      className={settingsForm[dKey] === key ? 'on' : ''}
-                      aria-pressed={settingsForm[dKey] === key}
-                      onClick={() => setSettingsForm({ ...settingsForm, [dKey]: key })}>{text}</button>
-                  ))}
+            <summary>세부 조절 (면별 밀도 · 단 수)</summary>
+            <p className="hint">템플릿을 고르면 밀도와 단 수가 함께 정해져요. 여기서 면마다 따로 바꿀 수도 있어요.</p>
+            {pageLayoutsOf(settingsForm).map((entry, pageIdx) => {
+              const setEntry = (patch) => {
+                const next = pageLayoutsOf(settingsForm)
+                  .map((e, i) => (i === pageIdx ? { ...e, ...patch } : e));
+                setSettingsForm({ ...settingsForm, pageLayouts: next });
+              };
+              const label = `${pageIdx + 1}면`;
+              return (
+                <div key={pageIdx} className="layout-row">
+                  <strong>{label} <small>{templateOf(entry.template).name}</small></strong>
+                  <div className="segmented" role="group" aria-label={`${label} 밀도`}>
+                    {[['roomy', '여유 있게'], ['normal', '보통'], ['compact', '촘촘하게']].map(([key, text]) => (
+                      <button key={key} type="button"
+                        className={entry.density === key ? 'on' : ''}
+                        aria-pressed={entry.density === key}
+                        onClick={() => setEntry({ density: key })}>{text}</button>
+                    ))}
+                  </div>
+                  <div className="segmented" role="group" aria-label={`${label} 일반 기사 단 수`}>
+                    {[2, 3].map((n) => (
+                      <button key={n} type="button"
+                        className={entry.columns === n ? 'on' : ''}
+                        aria-pressed={entry.columns === n}
+                        onClick={() => setEntry({ columns: n })}>{n}단</button>
+                    ))}
+                  </div>
                 </div>
-                <div className="segmented" role="group" aria-label={`${label} 일반 기사 단 수`}>
-                  {[2, 3].map((n) => (
-                    <button key={n} type="button"
-                      className={settingsForm[cKey] === n ? 'on' : ''}
-                      aria-pressed={settingsForm[cKey] === n}
-                      onClick={() => setSettingsForm({ ...settingsForm, [cKey]: n })}>{n}단</button>
-                  ))}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </details>
 
           <button className="primary big" disabled={busy} onClick={saveSettings}>설정 저장</button>
@@ -3596,22 +3617,24 @@ function TemplateThumb({ tpl }) {
   );
 }
 
-function TemplateGallery({ target, setTarget, selectedFirst, selectedRest, onApply, onClose }) {
-  const selected = target === 'first' ? selectedFirst : selectedRest;
+function TemplateGallery({ targetPage, setTargetPage, pageCount, pageLayouts, onApply, onClose }) {
+  const entryOf = (idx) => pageLayouts[Math.min(idx, pageLayouts.length - 1)];
+  const selected = entryOf(targetPage).template;
   return (
     <aside className="template-gallery no-print" aria-label="지면 템플릿 갤러리">
-      <div className="template-gallery-head">
+      <div className="template-gallery-head"
+        title="면을 고른 뒤 예시를 눌러 그 면에 바로 적용해요. 면마다 다른 템플릿을 쓸 수 있어요. 예: 1면 정통 신문, 2면 활동사진 앨범, 3면 짧은 소식 모음. 쪽이 늘면 새 면은 마지막 면 템플릿을 따르고, 발행하면 그 호 템플릿으로 저장돼요">
         <strong>템플릿</strong>
-        <span className="hint">예시를 눌러 바로 적용해요</span>
         <button type="button" className="template-gallery-close" onClick={onClose}
           aria-label="템플릿 갤러리 닫기">닫기</button>
       </div>
       <div className="segmented template-target" role="group" aria-label="템플릿 적용 면">
-        {[['first', '1면'], ['rest', '2면부터']].map(([key, label]) => (
-          <button key={key} type="button" className={target === key ? 'on' : ''}
-            aria-pressed={target === key} onClick={() => setTarget(key)}>
-            {label}
-            <small>{templateOf(key === 'first' ? selectedFirst : selectedRest).name}</small>
+        {Array.from({ length: Math.max(1, pageCount) }, (_, idx) => (
+          <button key={idx} type="button" className={targetPage === idx ? 'on' : ''}
+            aria-pressed={targetPage === idx} onClick={() => setTargetPage(idx)}
+            title={`${idx + 1}면에 적용할 템플릿을 골라요`}>
+            {idx + 1}면
+            <small>{templateOf(entryOf(idx).template).name}</small>
           </button>
         ))}
       </div>
@@ -3620,7 +3643,7 @@ function TemplateGallery({ target, setTarget, selectedFirst, selectedRest, onApp
           <button key={tpl.id} type="button"
             className={`template-card${selected === tpl.id ? ' on' : ''}`}
             aria-pressed={selected === tpl.id}
-            title={`${target === 'first' ? '1면' : '2면부터'}에 '${tpl.name}' 템플릿을 적용해요`}
+            title={`${targetPage + 1}면에 '${tpl.name}' 템플릿을 적용해요`}
             onClick={() => onApply(tpl)}>
             <TemplateThumb tpl={tpl} />
             <span className="template-card-name">
@@ -3631,10 +3654,6 @@ function TemplateGallery({ target, setTarget, selectedFirst, selectedRest, onApp
           </button>
         ))}
       </div>
-      <p className="hint">
-        1면과 2면부터를 따로 고를 수 있어요. 예: 1면 정통 신문, 2면부터 활동사진 앨범.
-        발행하면 그 호 템플릿으로 저장돼요.
-      </p>
     </aside>
   );
 }
@@ -3651,7 +3670,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   // 템플릿 갤러리: 카드 클릭 즉시 미리보기에 적용하고 기자실 설정에 저장한다.
   // 저장 실패(규칙 게시 전)여도 화면 적용은 유지하고 안내한다.
   const [galleryOpen, setGalleryOpen] = useState(false);
-  const [galleryTarget, setGalleryTarget] = useState('first'); // first | rest
+  const [galleryTargetPage, setGalleryTargetPage] = useState(0); // 적용할 면 번호(0=1면)
   const [tplOverride, setTplOverride] = useState(null);
   const [printApprovedOnly, setPrintApprovedOnly] = useState(false);
   useEffect(() => { setSize(sizeOf(room.size)); }, [room.size]);
@@ -3737,19 +3756,29 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   };
 
   const applyTemplate = async (tpl) => {
-    const isFirst = galleryTarget === 'first';
-    const data = isFirst
-      ? { templateFirst: tpl.id, densityFirst: tpl.density, columnsFirst: tpl.columns }
-      : { templateRest: tpl.id, densityRest: tpl.density, columnsRest: tpl.columns };
+    const pageIdx = galleryTargetPage;
+    const current = settingsOf({ ...room, ...(tplOverride || {}) }).pageLayouts;
+    const next = [...current];
+    // 고른 면까지 배열을 늘린다. 중간 면은 마지막 면 설정을 그대로 잇는다.
+    while (next.length <= pageIdx) next.push({ ...next[next.length - 1] });
+    next[pageIdx] = { template: tpl.id, density: tpl.density, columns: tpl.columns };
+    const data = {
+      pageLayouts: next,
+      templateFirst: next[0].template,
+      densityFirst: next[0].density, columnsFirst: next[0].columns,
+      templateRest: (next[1] || next[0]).template,
+      densityRest: (next[1] || next[0]).density,
+      columnsRest: (next[1] || next[0]).columns,
+    };
     setTplOverride((prev) => ({ ...(prev || {}), ...data }));
     try {
       await updateDoc(doc(db, 'rooms', room.code), { ...data, teacherProof: deleteField() });
       onRoomChange?.(data);
-      showToast(`${isFirst ? '1면' : '2면부터'} 템플릿을 '${tpl.name}'으로 바꿨어요.`);
+      showToast(`${pageIdx + 1}면 템플릿을 '${tpl.name}'으로 바꿨어요.`);
     } catch (e) {
       if (e?.code === 'permission-denied') {
-        // 템플릿 필드 규칙 게시 전: 밀도·단 수만이라도 저장해 본다.
-        const { templateFirst, templateRest, ...restData } = data;
+        // 면별 템플릿 필드 규칙 게시 전: 밀도·단 수만이라도 저장해 본다.
+        const { pageLayouts, templateFirst, templateRest, ...restData } = data;
         try {
           await updateDoc(doc(db, 'rooms', room.code),
             { ...restData, teacherProof: deleteField() });
@@ -3762,6 +3791,12 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
     }
   };
   const roomSettingsNow = settingsOf({ ...room, ...(tplOverride || {}) });
+  // 지금 쪽 나눔 기준 면 수. 갤러리에서 면을 골라 템플릿을 적용한다.
+  const pageCount = articles === null ? 1
+    : paginateArticles(shown, size, layoutOf(roomSettingsNow)).length;
+  useEffect(() => {
+    if (galleryTargetPage > pageCount - 1) setGalleryTargetPage(Math.max(0, pageCount - 1));
+  }, [pageCount, galleryTargetPage]);
 
   return (
     <main>
@@ -3785,7 +3820,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
         {isOwner && (
           <button type="button" aria-expanded={galleryOpen}
             className={`template-toggle${galleryOpen ? ' on' : ''}`}
-            title="템플릿 예시를 보고 눌러서 지면 구성을 바꿔요"
+            title="면을 고르고 템플릿 예시를 눌러 그 면 지면 구성을 바꿔요"
             onClick={() => setGalleryOpen((v) => !v)}>
             템플릿
           </button>
@@ -3795,9 +3830,10 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
           인쇄 · PDF 저장
         </button>
         {isOwner && shown.length > 1 && (
-          <span className="hint drag-hint" title="기사 오른쪽 위 손잡이를 끌어 순서를 바꾸세요. 첫 기사가 머리기사가 돼요. 사진 모서리 꼭지점을 끌면 사진 크기가 바뀌어요">
-            ⠿ 끌어서 순서 바꾸기 · 사진 꼭지점 끌면 크기 조절
-          </span>
+          <button type="button" className="preview-help"
+            title="기사 오른쪽 위 손잡이(⠿)를 끌어 순서를 바꾸세요. 첫 기사가 머리기사가 돼요. 사진 모서리 꼭지점을 끌면 사진 크기가 바뀌어요">
+            안내
+          </button>
         )}
         {onClose && (
           <button className="preview-close" onClick={onClose}
@@ -3816,9 +3852,8 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
                 onPhotoResize={isOwner ? resizePhoto : null} />}
         </div>
         {galleryOpen && isOwner && (
-          <TemplateGallery target={galleryTarget} setTarget={setGalleryTarget}
-            selectedFirst={roomSettingsNow.templateFirst}
-            selectedRest={roomSettingsNow.templateRest}
+          <TemplateGallery targetPage={galleryTargetPage} setTargetPage={setGalleryTargetPage}
+            pageCount={pageCount} pageLayouts={roomSettingsNow.pageLayouts}
             onApply={applyTemplate} onClose={() => setGalleryOpen(false)} />
         )}
       </div>
@@ -4045,12 +4080,11 @@ function Sheet({
   const settings = settingsOf(effRoom);
   const en = settings.language === 'en';
   const layout = layoutOf(settings);
+  const pageLayoutsKey = JSON.stringify(settings.pageLayouts);
   const pages = useMemo(
     () => paginateArticles(articles, size, layout),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [articles, size, layout.first.density, layout.first.columns,
-      layout.rest.density, layout.rest.columns,
-      layout.first.template.id, layout.rest.template.id]);
+    [articles, size, pageLayoutsKey]);
   const totalPages = pages.length;
   const dateLabel = en && /^\d{4}-\d{2}-\d{2}$/.test(date || '')
     ? new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })
@@ -4064,7 +4098,7 @@ function Sheet({
 
   const pendingBadge = (a) => (markPending && a.status === 'pending'
     ? <span className="pending-badge no-print">검토 중 · 승인 전</span> : null);
-  const renderArticle = (a, kind, side = layout.first) => {
+  const renderArticle = (a, kind, side) => {
     const posOverride = side.template.photoPos || null;
     const pos = photoPosOf(a, kind, posOverride);
     return (
@@ -4117,7 +4151,7 @@ function Sheet({
   return (
     <div className={`issue-sheets${reorderable ? ' reorderable' : ''}`}>
       {pages.map((page, pageIdx) => {
-        const side = pageIdx === 0 ? layout.first : layout.rest;
+        const side = layout.sideFor(pageIdx);
         const tpl = side.template;
         return (
         <div key={pageIdx}

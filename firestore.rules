@@ -85,7 +85,7 @@ service cloud.firestore {
           'sheetStyle', 'colorMode', 'language',
           'publisher', 'editorName', 'editorNote',
           'densityFirst', 'columnsFirst', 'densityRest', 'columnsRest',
-          'templateFirst', 'templateRest',
+          'templateFirst', 'templateRest', 'pageLayouts',
           'ready', 'updatedAt'
         ])
         && d.keys().hasAll(['ownerUid', 'issue', 'name', 'ready'])
@@ -111,6 +111,9 @@ service cloud.firestore {
         && d.get('templateRest', 'classic') in ['classic', 'dense-news', 'magazine', 'photo-album', 'interview', 'briefs',
             'lead-full', 'classic2', 'news3', 'photo-left', 'photo-right', 'poster',
             'album-mix', 'mono-print', 'kids', 'home-letter', 'times', 'modern']
+        // 면별 템플릿 배열. 원소 형태는 앱이 정규화하므로 규칙은 목록·길이만 본다.
+        && d.get('pageLayouts', []) is list
+        && d.get('pageLayouts', []).size() <= 40
         && d.ready is bool
         && (!('updatedAt' in d) || d.updatedAt is timestamp);
     }
@@ -240,6 +243,9 @@ service cloud.firestore {
         && d.get('templateRest', 'classic') in ['classic', 'dense-news', 'magazine', 'photo-album', 'interview', 'briefs',
             'lead-full', 'classic2', 'news3', 'photo-left', 'photo-right', 'poster',
             'album-mix', 'mono-print', 'kids', 'home-letter', 'times', 'modern']
+        // 면별 템플릿 배열(발행 스냅샷 안에도 함께 저장). 원소 형태는 앱이 정규화한다.
+        && d.get('pageLayouts', []) is list
+        && d.get('pageLayouts', []).size() <= 40
         && (!('joinCode' in d)
           || (d.joinCode is string
             && d.joinCode.size() >= 4

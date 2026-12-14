@@ -223,22 +223,44 @@ export const TEMPLATE_IDS = TEMPLATES.map((t) => t.id);
 export const templateOf = (id) => TEMPLATES.find((t) => t.id === id) || TEMPLATES[0];
 export const hasTemplate = (id) => TEMPLATE_IDS.includes(id);
 
-// 면별 레이아웃: 템플릿이 기본 밀도·단 수를 주고, 저장된 세부 조절
-// (density/columns)이 있으면 그 값을 우선한다. 1단 템플릿은 단 수 고정.
-export function layoutOf(src) {
-  const side = (tplId, density, columns) => {
-    const template = templateOf(tplId);
-    return {
-      template,
-      density: DENSITIES.includes(density) ? density : template.density,
-      columns: template.fixedColumns
-        || ([2, 3].includes(Number(columns)) ? Number(columns) : template.columns),
-    };
-  };
+// 면별 레이아웃: pageLayouts 배열이 면마다 템플릿·밀도·단 수를 정한다.
+// 없는 면(쪽 나눔이 늘어 새로 생긴 면)은 마지막 면 설정을 따르고,
+// 남는 면 설정은 쪽 나눔에서 무시된다. 옛 기자실·스냅샷의
+// templateFirst/templateRest(+density/columns)는 [1면, 2면부터] 배열로
+// 읽어 그대로 이어진다.
+export const MAX_PAGE_LAYOUTS = 40;
+const sanitizePageLayout = (entry) => {
+  const template = templateOf(entry?.template);
   return {
-    first: side(src?.templateFirst, src?.densityFirst, src?.columnsFirst),
-    rest: side(src?.templateRest, src?.densityRest, src?.columnsRest),
+    template: template.id,
+    density: DENSITIES.includes(entry?.density) ? entry.density : template.density,
+    columns: template.fixedColumns
+      || ([2, 3].includes(Number(entry?.columns)) ? Number(entry.columns) : template.columns),
   };
+};
+// 저장 형태({template: id, density, columns} 배열)로 정규화한다.
+export function pageLayoutsOf(src) {
+  if (Array.isArray(src?.pageLayouts) && src.pageLayouts.length > 0) {
+    return src.pageLayouts.slice(0, MAX_PAGE_LAYOUTS).map(sanitizePageLayout);
+  }
+  return [
+    sanitizePageLayout({
+      template: src?.templateFirst, density: src?.densityFirst, columns: src?.columnsFirst,
+    }),
+    sanitizePageLayout({
+      template: src?.templateRest, density: src?.densityRest, columns: src?.columnsRest,
+    }),
+  ];
+}
+// 렌더·쪽 나눔용: 면 번호로 그 면 설정을 꺼낸다(없는 면은 마지막 면).
+export function layoutOf(src) {
+  const pages = pageLayoutsOf(src).map((entry) => ({
+    template: templateOf(entry.template),
+    density: entry.density,
+    columns: entry.columns,
+  }));
+  const sideFor = (pageIdx) => pages[Math.min(Math.max(0, pageIdx), pages.length - 1)];
+  return { pages, sideFor, first: pages[0], rest: pages[1] || pages[0] };
 }
 const DENSITY_FACTOR = { roomy: 1.15, normal: 1, compact: 0.87 };
 // 밀도만큼 글자·줄 간격·여백이 커지거나 작아지는 것으로 높이 추정을 바꾼다.
@@ -259,13 +281,17 @@ function specFor(size, density) {
 }
 
 // articles: 승인 기사 배열(순서 유지). 반환: 면 배열 [{lead, general[], shorts[]}]
-// layout: layoutOf() 결과. 면마다 밀도·단 수가 달라 기사 차지 높이가
-// 1면과 2면 이후에서 다를 수 있어, 넣을 면 기준으로 비용을 계산한다.
+// layout: layoutOf() 결과. 면마다 템플릿·밀도·단 수가 달라 기사 차지
+// 높이가 면마다 다를 수 있어, 넣을 면 기준으로 비용을 계산한다.
 export function paginateArticles(articles, size, layout = null) {
-  const lay = layout && layout.first && layout.rest ? layout : layoutOf(null);
-  const specFirst = specFor(size, lay.first.density);
-  const specRest = specFor(size, lay.rest.density);
-  const spec = specFirst;
+  const lay = layout && typeof layout.sideFor === 'function' ? layout : layoutOf(layout);
+  const spec = PAGE_SPEC[size] || PAGE_SPEC.A3;
+  const specCache = new Map();
+  const specForPage = (pageIdx) => {
+    const density = lay.sideFor(pageIdx).density;
+    if (!specCache.has(density)) specCache.set(density, specFor(size, density));
+    return specCache.get(density);
+  };
   // 본문·표제가 비어 있는 옛/깨진 기사 문서가 섞여도 지면이 통째로
   // 죽지 않게 문자열로 정규화한다.
   const sorted = (Array.isArray(articles) ? articles : [])
@@ -288,7 +314,7 @@ export function paginateArticles(articles, size, layout = null) {
   const lead = sorted[0] || null;
   const rest = sorted.slice(1);
   // 템플릿 mode에 따라 같은 기사가 면마다 다른 모습(앨범 카드·짧은 소식 등)
-  // 으로 실릴 수 있어, 넣을 면(1면/2면 이후) 기준으로 종류와 비용을 정한다.
+  // 으로 실릴 수 있어, 넣을 면 기준으로 종류와 비용을 정한다.
   const kindFor = (baseKind, side) => {
     const mode = side.template.mode;
     if (mode === 'album') return 'album';
@@ -310,23 +336,28 @@ export function paginateArticles(articles, size, layout = null) {
       / divisor * (tpl.heightFactor || 1);
   };
   const itemOf = (a, baseKind) => {
-    const kindFirst = kindFor(baseKind, lay.first);
-    const kindRest = kindFor(baseKind, lay.rest);
-    return {
-      a, kindFirst, kindRest,
-      costs: {
-        first: costFor(a, kindFirst, lay.first, specFirst),
-        rest: costFor(a, kindRest, lay.rest, specRest),
-      },
-      stripFirst: kindFirst === 'short' && lay.first.template.mode !== 'briefs',
-      stripRest: kindRest === 'short' && lay.rest.template.mode !== 'briefs',
+    // 넣을 면이 정해져야 그 면 템플릿 기준 종류·비용을 알 수 있어
+    // 면 번호를 받아 계산한다(면마다 캐시).
+    const cache = new Map();
+    const at = (pageIdx) => {
+      if (!cache.has(pageIdx)) {
+        const side = lay.sideFor(pageIdx);
+        const kind = kindFor(baseKind, side);
+        cache.set(pageIdx, {
+          kind,
+          cost: costFor(a, kind, side, specForPage(pageIdx)),
+          strip: kind === 'short' && side.template.mode !== 'briefs',
+        });
+      }
+      return cache.get(pageIdx);
     };
+    return { a, at };
   };
   const isShort = (a) => !a.photo && a.body.replace(/\s/g, '').length < 150;
   // 앨범·짧은 소식 모음은 기사 순서를 그대로 격자에 깔고, 그 외에는
   // 기존처럼 일반 기사 뒤에 짧은 소식 띠를 모은다.
-  const preserveOrder = [lay.first.template.mode, lay.rest.template.mode]
-    .some((m) => m === 'album' || m === 'briefs');
+  const preserveOrder = lay.pages
+    .some((side) => side.template.mode === 'album' || side.template.mode === 'briefs');
   const items = preserveOrder
     ? sorted.map((a, i) => itemOf(a, i === 0 ? 'lead' : isShort(a) ? 'short' : 'general'))
     : [
@@ -337,8 +368,7 @@ export function paginateArticles(articles, size, layout = null) {
       ];
   const budget = (pageIdx) => (spec.pageH
     - (pageIdx === 0 ? spec.masthead : spec.smallHeader) - spec.footer) * 0.94;
-  const stripHead = (pageIdx) => 44
-    * DENSITY_FACTOR[pageIdx === 0 ? lay.first.density : lay.rest.density];
+  const stripHead = (pageIdx) => 44 * DENSITY_FACTOR[lay.sideFor(pageIdx).density];
   const pages = [];
   let page = { lead: null, general: [], shorts: [], album: [] };
   let used = 0;
@@ -350,16 +380,12 @@ export function paginateArticles(articles, size, layout = null) {
   const hasContentOf = (p) => p.lead || p.general.length || p.shorts.length || p.album.length;
   for (const item of items) {
     let pageIdx = pages.length;
-    let kind = pageIdx === 0 ? item.kindFirst : item.kindRest;
-    let cost = pageIdx === 0 ? item.costs.first : item.costs.rest;
-    let strip = pageIdx === 0 ? item.stripFirst : item.stripRest;
+    let { kind, cost, strip } = item.at(pageIdx);
     let stripCost = strip && page.shorts.length === 0 ? stripHead(pageIdx) : 0;
     if (hasContentOf(page) && used + stripCost + cost > budget(pageIdx)) {
       pushPage();
       pageIdx = pages.length;
-      kind = pageIdx === 0 ? item.kindFirst : item.kindRest;
-      cost = pageIdx === 0 ? item.costs.first : item.costs.rest;
-      strip = pageIdx === 0 ? item.stripFirst : item.stripRest;
+      ({ kind, cost, strip } = item.at(pageIdx));
       stripCost = strip ? stripHead(pageIdx) : 0;
     }
     // 기사 하나가 한 면보다 길어도 그 면에 통째로 넣는다(빈 면·무한 루프 방지).
