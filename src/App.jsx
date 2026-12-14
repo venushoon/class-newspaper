@@ -580,7 +580,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
               <strong>{r.name}</strong>
               {r.code === currentCode && <span className="badge approved">지금 편집 중</span>}
               <span className="my-room-meta">
-                참여 코드 {r.code} · {r.size || 'A3'} · 학생 {studentsOf(r).length}명
+                {r.size || 'A3'} · 학생 {studentsOf(r).length}명
               </span>
             </div>
             <p className="my-room-current">
@@ -643,7 +643,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
                   </label>
                 </div>
                 <p className="hint">
-                  참여 코드 {r.code}는 바뀌지 않아요.
+                  참여 코드는 바뀌지 않아요. 코드는 편집실 참여 안내 메뉴에서 확인하세요.
                   호수는 발행 버튼으로 올리는 게 안전해요. 여기서 바꾸면 지금 호 기사도
                   새 호수로 함께 옮겨지고, 이미 발행한 호수로는 바꿀 수 없어요.
                 </p>
@@ -685,7 +685,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
             <button key={r.code} type="button" className="my-room-pick"
               disabled={busyCode === r.code} onClick={() => enterByCode(r.code)}>
               <strong>{r.name}</strong>
-              <span>방 코드 {r.code}</span>
+              <span>기억한 방</span>
             </button>
           ))}
         </>
@@ -803,7 +803,7 @@ export default function App() {
           <button className={view === 'preview' ? 'on' : ''} disabled={!room} onClick={() => setView('preview')}>지면 보기</button>
         </nav>
         )}
-        {room && <span className="room-chip">{room.name} 제{room.issue}호 · 코드 {room.code}</span>}
+        {room && <span className="room-chip">{room.name} 제{room.issue}호</span>}
         {isTeacherAccount && (
           <span className="room-chip teacher-chip">
             {authUser.displayName || authUser.email} 선생님
@@ -930,7 +930,7 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
           ownerUid: authUser.uid,
         };
         await setDoc(roomRef, data);
-        showToast(`방을 만들었어요. 참여 코드는 ${code}예요.`);
+        showToast('방을 만들었어요. 참여 코드는 편집실 참여 안내 메뉴에서 확인하세요.');
         onRoomReady(code, data);
         return;
       }
@@ -2294,7 +2294,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           <strong>{roomSettings.acceptingArticles ? '기사 받는 중' : '기사 접수 마감'}</strong>
         </div>
         <p className="side-menu-room">
-          {room.name} 제{room.issue}호<br />참여 코드 <strong>{room.code}</strong>
+          {room.name} 제{room.issue}호
         </p>
       </aside>
       <div className="teacher-content">
@@ -2330,7 +2330,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             {' '}(자세히 보기는 명단 메뉴)
           </p>
         )}
-        {visibleArticles.length === 0 && <p className="hint">{isPastEdit ? `제${visibleIssue}호에 기사가 없어요.` : <>제{currentIssue}호에 아직 제출된 기사가 없어요. 참여 코드 <strong>{room.code}</strong>를 학생들에게 알려 주세요.</>}</p>}
+        {visibleArticles.length === 0 && <p className="hint">{isPastEdit ? `제${visibleIssue}호에 기사가 없어요.` : <>제{currentIssue}호에 아직 제출된 기사가 없어요. 참여 안내 메뉴에서 코드를 확인해 학생들에게 알려 주세요.</>}</p>}
         {visibleArticles.length > 0 && listedArticles.length === 0 && (
           <p className="hint">이 상태의 기사가 없어요. 위에서 '전체'를 눌러 보세요.</p>
         )}
@@ -2623,7 +2623,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         </section><section className="card side-card room-info">
           <h3>방 정보</h3>
           <p>{room.name} 제{room.issue}호 · {room.date} · {sizeOf(room.size)}</p>
-          <p>참여 코드 <strong className="big-code">{room.code}</strong></p>
+          <p className="hint">참여 코드는 참여 안내 메뉴에서 확인하세요.</p>
           <button disabled={busy} onClick={googleLogout}>구글 계정 로그아웃</button>
         </section></main>
       )}
@@ -2928,7 +2928,7 @@ function Preview({ room, authUser, showToast, onRoomChange, initialIncludePendin
       {articles === null
         ? <p className="hint no-print">신문을 불러오는 중이에요…</p>
         : <Sheet room={room} issue={String(room.issue)} date={room.date} size={size}
-            articles={shown} showCode markPending={showPending} />}
+            articles={shown} markPending={showPending} />}
     </main>
   );
 }
@@ -3011,7 +3011,7 @@ function PublicView({ pubId = '' }) {
 const TYPE_EN = { '학급 소식': 'Class News', '인터뷰': 'Interview', '자유 기사': 'Feature' };
 function Sheet({
   room, issue, date, size: sizeProp, articles,
-  showCode = false, markPending = false, snapshot = null,
+  markPending = false, snapshot = null,
 }) {
   // 발행 스냅샷이 있으면 그 호 설정으로, 없으면(현재 호·옛 호) 방 설정으로 그린다.
   const snap = snapshot ? snapshotOf(snapshot) : {};
@@ -3066,7 +3066,6 @@ function Sheet({
             <header className="masthead">
               <div className="masthead-meta">
                 <span>{issueLabel}</span><span>{dateLabel}</span>
-                {showCode && <span className="no-print">{en ? 'Join code' : '참여 코드'} {room.code}</span>}
                 <span>{pageLabel(0)}</span>
               </div>
               <h1>{paperName}</h1>
