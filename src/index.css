@@ -1427,3 +1427,198 @@ button.big { white-space: normal; line-height: 1.3; overflow-wrap: break-word; }
   .guide-tip p, .guide-example-para { font-size: 16.5px; }
   .guide-cta button { width: 100%; }
 }
+
+/* ============================================================
+   버튼·메뉴 정렬 통일 (전 화면 점검)
+   높이 단계: 기본 44 · 주요 48 · 도구줄 52 · 큰 버튼 60
+   간격: 버튼 사이 8px, 도구줄 10px. 메뉴 버튼은 기울이지 않는다.
+   ============================================================ */
+:root {
+  --btn-h: 44px;
+  --btn-h-primary: 48px;
+  --btn-h-tool: 52px;
+  --btn-h-big: 60px;
+  --btn-gap: 8px;
+}
+button {
+  display: inline-flex; align-items: center; justify-content: center;
+  gap: 8px; min-height: var(--btn-h); padding: 0 16px;
+  line-height: 1.25; text-align: center; vertical-align: middle;
+}
+button.primary { min-height: var(--btn-h-primary); padding: 0 20px; }
+button.big {
+  min-height: var(--btn-h-big); padding: 10px 20px;
+}
+.chip { min-height: var(--btn-h); padding: 0 16px; }
+.chip.small { min-height: var(--btn-h); padding: 0 14px; }
+.row { gap: 10px; }
+.row.wrap { align-items: center; }
+
+/* 상단 메뉴: 한 줄 높이로 맞추고 기울임 제거 */
+.topbar { align-items: center; gap: 12px 20px; }
+.topbar nav { align-items: center; gap: var(--btn-gap); }
+.topbar nav button {
+  min-height: var(--btn-h); padding: 0 16px;
+}
+.topbar nav button.on { transform: none; }
+.topbar nav.student-main-nav { gap: 4px; padding: 4px; align-items: center; }
+.topbar nav.student-main-nav button {
+  min-height: var(--btn-h); padding: 0 18px;
+}
+.room-chip {
+  display: inline-flex; align-items: center; min-height: var(--btn-h);
+  padding: 0 16px; transform: none; line-height: 1.25;
+}
+
+/* 학생 화면 */
+.view-write .type-row { gap: var(--btn-gap); }
+.view-write .type-row .chip { min-height: var(--btn-h-primary); padding: 0 20px; }
+.view-write .chip.small { min-height: var(--btn-h); padding: 0 14px; }
+.view-write .submit-btn { min-height: 64px; padding: 12px 20px; }
+.my-article-resubmit { min-height: var(--btn-h-tool); padding: 0 22px; }
+.guide-cta button { min-height: 56px; padding: 0 28px; }
+
+/* 선생님 사이드메뉴·워크북·토글: 같은 폭·높이로 정렬 */
+.side-menu { gap: var(--btn-gap); padding: 12px; }
+.side-menu button {
+  width: 100%; min-height: var(--btn-h-primary); padding: 0 16px;
+  justify-content: flex-start; text-align: left;
+}
+.side-menu button.on { transform: none; }
+.workbook-download { width: 100%; gap: var(--btn-gap); }
+.workbook-download div { display: flex; gap: var(--btn-gap); width: 100%; }
+.workbook-download button {
+  flex: 1 1 0; min-height: var(--btn-h); padding: 0 10px;
+}
+.teacher-menu .accepting-toggle {
+  width: 100%; min-height: 56px; padding: 8px 14px 8px 10px;
+  justify-content: space-between;
+}
+.switch { min-height: 36px; height: 36px; width: 62px; padding: 3px; }
+.switch .switch-knob { width: 26px; height: 26px; }
+.switch.on .switch-knob { transform: translateX(26px); }
+
+/* 계정·명단·방 카드의 작은 버튼도 기본 높이로 통일 */
+.account-row button,
+.roster-list button,
+.issue-chip,
+.my-room-actions button {
+  min-height: var(--btn-h); padding: 0 14px;
+}
+.account-row { gap: var(--btn-gap) 12px; }
+.roster-list { gap: 0; }
+.roster-list li { gap: var(--btn-gap); }
+.roster-list button { min-width: 72px; }
+.roster-add { gap: var(--btn-gap); align-items: stretch; }
+.roster-add input { min-height: var(--btn-h-primary); }
+.roster-add button { min-height: var(--btn-h-primary); }
+.issue-list { gap: var(--btn-gap); }
+.my-room-actions { gap: var(--btn-gap); align-items: stretch; }
+/* 방 카드: 주요 버튼은 한 줄 전체, 나머지는 반반 */
+.my-room-actions:has(> button:nth-child(3)) > button.primary:first-child {
+  flex: 1 1 100%;
+}
+.my-room-actions > button:not(.primary:first-child) { flex: 1 1 0; }
+.my-room-actions:has(> button:nth-child(2):last-child) > button { flex: 1 1 0; }
+
+/* 기사 검토: 상태 칩 같은 폭, 액션 버튼 같은 높이·간격 */
+.count-chips { gap: var(--btn-gap); align-items: stretch; }
+.count-chip {
+  min-height: var(--btn-h); min-width: 96px; padding: 0 14px;
+}
+.article-actions { gap: var(--btn-gap); align-items: stretch; }
+.article-actions button {
+  min-height: var(--btn-h); padding: 0 14px;
+}
+.past-edit-banner { gap: var(--btn-gap) 14px; }
+.past-edit-banner button { min-height: var(--btn-h); padding: 0 16px; }
+.polish-box .row, .edit-box .row { gap: var(--btn-gap); align-items: center; }
+
+/* 지면 도구줄(미리보기·지난 신문·학부모 보기 공통): 52px 한 줄 정렬 */
+.preview-tools { align-items: flex-end; gap: 10px; }
+.preview-tools select { height: var(--btn-h-tool); }
+.preview-tools button,
+.preview-tools .primary,
+.preview-tools .pending-toggle,
+.archive-tools > button {
+  height: var(--btn-h-tool); min-height: var(--btn-h-tool);
+  padding: 0 20px;
+}
+.preview-entry { gap: 10px; align-items: center; }
+.publish-panel .publish-btn,
+.papers-publish .publish-btn {
+  min-height: 56px; padding: 0 24px;
+}
+.papers-all-pdf .archive-all-btn { min-height: var(--btn-h-tool); padding: 0 22px; }
+
+/* 신문 목록 도구·카드 버튼 */
+.papers-tools { gap: 10px; align-items: flex-end; }
+.papers-tools input,
+.papers-tools select { height: var(--btn-h-primary); }
+.segmented { min-height: var(--btn-h-primary); align-items: stretch; }
+.segmented button { min-height: var(--btn-h-primary); padding: 0 14px; }
+.papers-segmented button { padding: 0 14px; }
+.paper-card-actions {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--btn-gap); align-items: stretch;
+}
+.paper-card-actions button {
+  width: 100%; min-height: var(--btn-h); padding: 0 8px;
+  font-size: 14px;
+}
+/* 카드 버튼이 홀수면 마지막 버튼이 한 줄 전체를 차지해 빈칸을 없앤다 */
+.paper-card-actions button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+/* 신문 설정·참여 안내 */
+.style-cards { align-items: stretch; }
+.style-card {
+  min-height: 112px; align-content: center; padding: 16px 10px;
+}
+.join-code-settings .row { gap: var(--btn-gap); align-items: stretch; }
+.join-code-settings input { min-height: var(--btn-h-tool); }
+.join-code-settings .primary { min-height: var(--btn-h-tool); }
+.invite-card .primary { min-height: var(--btn-h-tool); }
+.google-btn { min-height: 56px; padding: 0 20px; }
+.teacher-login .primary { min-height: var(--btn-h-primary); }
+.role-student .primary.big { min-height: var(--btn-h-big); }
+
+/* 썸네일·내 기사 펼침 버튼은 원래 형태 유지 */
+.paper-thumb-button { display: block; min-height: 0; padding: 0; }
+.my-article-toggle { justify-content: flex-start; text-align: left; }
+
+@media (max-width: 860px) {
+  /* 모바일 사이드메뉴: 들쭉날쭉한 flex 대신 2열 격자로 */
+  .side-menu {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--btn-gap); padding: 10px;
+  }
+  .side-menu button {
+    justify-content: center; text-align: center;
+    font-size: 18px; padding: 0 8px;
+  }
+  .side-menu button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+@media (max-width: 640px) {
+  .topbar nav:not(.student-main-nav) { width: 100%; }
+  .topbar nav:not(.student-main-nav) button { flex: 1 1 0; padding: 0 8px; }
+  .topbar nav.student-main-nav { width: 100%; }
+  .topbar nav.student-main-nav button { padding: 0 14px; }
+  .room-chip { min-height: 40px; }
+  .count-chips { width: 100%; }
+  .count-chip { flex: 1 1 0; min-width: 0; padding: 0 6px; }
+  .article-actions button { flex: 1 1 calc(50% - 4px); padding: 0 8px; }
+  .preview-tools label { flex: 1 1 100%; }
+  .preview-tools select { width: 100%; }
+  .preview-tools button,
+  .preview-tools .primary,
+  .preview-tools .pending-toggle {
+    flex: 1 1 calc(50% - 5px); height: auto;
+    min-height: var(--btn-h-tool); padding: 6px 10px;
+    white-space: normal;
+  }
+  .preview-tools .publish-preview-btn { flex-basis: 100%; }
+  .papers-tools .segmented { flex: 1 1 calc(50% - 5px); }
+  .papers-segmented button { flex: 1 1 0; padding: 0 6px; }
+  .guide-cta button { width: 100%; }
+  .my-article-resubmit { width: 100%; }
+}
