@@ -478,9 +478,17 @@ img { max-width: 100%; }
 /* 학생 입장: 참여번호+이름 입력칸은 카드 폭에 맞추고 버튼은 안 깨지게 */
 .teacher-login .row { flex-wrap: wrap; }
 .role-student .code-input { width: 100%; height: 62px; }
-/* 참여번호는 한글·특수기호 혼합이라 숫자 코드용 넓은 자간을 줄인다 */
-.join-code-input { letter-spacing: 2px; font-size: 26px; }
-.join-code-input::placeholder { font-size: 19px; }
+/* 참여번호·내 이름 입력칸 정렬 통일: 안내 문구와 입력 글자 모두 왼쪽 정렬,
+   높이·왼쪽 여백·안내 문구 크기도 같게 맞춘다 */
+.role-student input { text-align: left; }
+.role-student .join-code-input {
+  letter-spacing: 1px; font-size: 22px; text-align: left; padding: 11px 13px;
+}
+.role-student .join-code-input::placeholder {
+  letter-spacing: 0; font-size: 17px; text-align: left;
+}
+#student-join-name { height: 62px; font-size: 18px; padding: 11px 13px; }
+#student-join-name::placeholder { font-size: 17px; text-align: left; }
 .role-student label { display: block; margin-top: 14px; }
 .role-student .primary.big { width: 100%; margin-top: 16px; }
 
