@@ -18,7 +18,8 @@ import {
   photoPosOf, hasManualPhotoPos, photoWidthOf, photoSideWidthOf,
   densityOf, columnsOf, layoutOf, pageLayoutsOf, TEMPLATES, templateOf, hasTemplate,
   titleScaleOf, articleSpanOf, photoStyleOf, photoFilterCss, PHOTO_FILTERS,
-  THEMES, themeOf, MASTHEAD_FONTS, ELEMENT_TYPES, elementsOf, designOf, pageFillOf,
+  THEMES, themeOf, MASTHEAD_FONTS, ELEMENT_TYPES, ELEMENT_SPANS, elementWidthPct,
+  elementsOf, designOf, pageFillOf,
 } from './lib.js';
 
 const ARTICLE_TYPES = ['학급 소식', '인터뷰', '자유 기사'];
@@ -2176,10 +2177,18 @@ function DesignSettings({ form, setForm, showToast }) {
       id: `el-${Date.now().toString(36)}-${elements.length}`,
       type, title: type === 'divider' ? '' : label,
       body: type === 'schedule' ? '월 | 행사\n화 | 행사'
-        : type === 'weather' ? '맑음 · 최고 24도' : '내용을 입력하세요.',
+        : type === 'weather' ? '맑음 · 최고 24도'
+          : type === 'quiz' ? '문제를 입력하세요.' : '내용을 입력하세요.',
+      choices: type === 'quiz' ? '보기 1\n보기 2\n보기 3' : '',
+      answer: type === 'quiz' ? '정답' : '',
+      // 빈 구석에 넣기 좋게 기본은 1단(일정 표는 2단, 구분선은 전폭).
+      span: type === 'divider' ? 'full' : type === 'schedule' ? 'col2' : 'col1',
+      widthPct: null,
       page: 0, order: elements.length * 10,
     }]);
   };
+  const patchElement = (idx, patch) => setElements(
+    elements.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
   const moveElement = (idx, dir) => {
     const next = [...elements];
     const to = idx + dir;
@@ -2254,7 +2263,7 @@ function DesignSettings({ form, setForm, showToast }) {
       </label>
 
       <h3>지면 요소</h3>
-      <p className="hint">알림 박스·일정 표·날씨 칸을 원하는 면에 넣어요. 순서 버튼으로 위아래를 바꿔요.</p>
+      <p className="hint">알림 박스·일정 표·날씨 칸·퀴즈를 원하는 면에 넣어요. 너비는 단 기준으로 고르고, 미리보기에서는 점 손잡이로 끌어 옮기고 꼭지점으로 크기를 바꿔요.</p>
       <div className="element-add-row">
         {ELEMENT_TYPES.map(([key, label]) => (
           <button key={key} type="button" onClick={() => addElement(key)}>+ {label}</button>
@@ -2275,15 +2284,38 @@ function DesignSettings({ form, setForm, showToast }) {
               <button type="button" onClick={() => setElements(elements.filter((_, i) => i !== idx))}>삭제</button>
             </span>
           </div>
+          <div className="element-span-row" role="group" aria-label="요소 너비">
+            <strong>너비</strong>
+            {ELEMENT_SPANS.map(([key, label]) => (
+              <button key={key} type="button"
+                className={!el.widthPct && el.span === key ? 'on' : ''}
+                aria-pressed={!el.widthPct && el.span === key}
+                title={`${label} 너비로 맞춰요`}
+                onClick={() => patchElement(idx, { span: key, widthPct: null })}>
+                {label}
+              </button>
+            ))}
+            {el.widthPct ? <span className="element-width-pct">직접 조절 {el.widthPct}%</span> : null}
+          </div>
           {el.type !== 'divider' && (
             <>
               <input value={el.title} maxLength={80} placeholder="요소 제목"
-                onChange={(e) => setElements(elements.map((x, i) => (i === idx
-                  ? { ...x, title: e.target.value } : x)))} />
+                onChange={(e) => patchElement(idx, { title: e.target.value })} />
               <textarea rows={el.type === 'schedule' ? 4 : 2} value={el.body} maxLength={1000}
-                placeholder={el.type === 'schedule' ? '한 줄에 하나씩, 예: 월 | 체육대회' : '내용'}
-                onChange={(e) => setElements(elements.map((x, i) => (i === idx
-                  ? { ...x, body: e.target.value } : x)))} />
+                placeholder={el.type === 'schedule' ? '한 줄에 하나씩, 예: 월 | 체육대회'
+                  : el.type === 'quiz' ? '퀴즈 문제' : '내용'}
+                onChange={(e) => patchElement(idx, { body: e.target.value })} />
+              {el.type === 'quiz' && (
+                <>
+                  <textarea rows={3} value={el.choices || ''} maxLength={500}
+                    placeholder={'보기 (한 줄에 하나씩)\n예: 사과\n바나나'}
+                    aria-label="퀴즈 보기"
+                    onChange={(e) => patchElement(idx, { choices: e.target.value })} />
+                  <input value={el.answer || ''} maxLength={200}
+                    placeholder="정답 (지면에는 거꾸로 작게 실려요)" aria-label="퀴즈 정답"
+                    onChange={(e) => patchElement(idx, { answer: e.target.value })} />
+                </>
+              )}
             </>
           )}
         </div>
@@ -4397,6 +4429,12 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
     // 저장한다. 첫 적용 전(tplOverride=null)에도 되돌릴 값이 있어야
     // 처음 바꾼 템플릿을 실행 취소할 수 있다.
     const layouts = settingsOf({ ...room, ...(tplOverride || {}) }).pageLayouts;
+    // 요소 이동·크기 조절도 실행 취소 대상이다. 설정 패널이 열려 있으면
+    // 패널 폼의 요소가 화면 기준이므로 그 값을 저장한다.
+    const elementsNow = settingsOf({
+      ...room, ...(tplOverride || {}),
+      ...(settingsOpen && settingsForm ? settingsForm : {}),
+    }).elements;
     return {
       articles: (articles || []).map((a) => ({
         id: a.id, order: a.order, title: a.title, subtitle: a.subtitle,
@@ -4408,6 +4446,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
       })),
       tplOverride: {
         ...(tplOverride || {}),
+        elements: elementsNow,
         pageLayouts: layouts,
         templateFirst: layouts[0].template,
         densityFirst: layouts[0].density, columnsFirst: layouts[0].columns,
@@ -4437,6 +4476,9 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
       return next;
     }).sort(byOrder));
     setTplOverride(snap.tplOverride);
+    if (settingsForm && snap.tplOverride?.elements) {
+      setSettingsForm({ ...settingsForm, elements: snap.tplOverride.elements });
+    }
     try {
       const batch = writeBatch(db);
       snap.articles.forEach((h) => {
@@ -4719,7 +4761,11 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
     const elements = [...roomSettingsNow.elements, {
       id: `el-${Date.now().toString(36)}-${roomSettingsNow.elements.length}`,
       type, title: label,
-      body: type === 'weather' ? '맑음 · 최고 24도' : '내용을 입력하세요.',
+      body: type === 'weather' ? '맑음 · 최고 24도'
+        : type === 'quiz' ? '문제를 입력하세요.' : '내용을 입력하세요.',
+      choices: type === 'quiz' ? '보기 1\n보기 2\n보기 3' : '',
+      answer: type === 'quiz' ? '정답' : '',
+      span: 'col1', widthPct: null,
       page: pageCount - 1, order: roomSettingsNow.elements.length * 10,
     }];
     setTplOverride((prev) => ({ ...(prev || {}), elements }));
@@ -4732,6 +4778,24 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
     } catch (e) {
       showToast(e?.code === 'permission-denied'
         ? '화면에는 넣었어요. 저장은 새 규칙을 게시한 뒤에 돼요.'
+        : `요소 저장 실패: ${e.message}`);
+    }
+  };
+  // 미리보기에서 요소 드래그 이동·너비 조절: 화면에 바로 적용하고 저장한다.
+  // 요소 새 필드(span·widthPct·퀴즈 보기/정답)는 elements 목록 안에 있어
+  // 규칙의 목록 검증 범위 안이다. 규칙 게시 전이면 화면 적용만 유지한다.
+  const saveElements = async (elements, message) => {
+    pushHistory();
+    setTplOverride((prev) => ({ ...(prev || {}), elements }));
+    if (settingsForm) setSettingsForm({ ...settingsForm, elements });
+    try {
+      await updateDoc(doc(db, 'rooms', room.code),
+        { elements, teacherProof: deleteField() });
+      onRoomChange?.({ elements });
+      showToast(message);
+    } catch (e) {
+      showToast(e?.code === 'permission-denied'
+        ? '화면에는 반영했어요. 저장은 새 규칙을 게시한 뒤에 돼요.'
         : `요소 저장 실패: ${e.message}`);
     }
   };
@@ -4835,6 +4899,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
           <button type="button" onClick={() => addFillElement('notice')}>+ 알림 박스</button>
           <button type="button" onClick={() => addFillElement('weather')}>+ 날씨 칸</button>
           <button type="button" onClick={() => addFillElement('quote')}>+ 한마디</button>
+          <button type="button" onClick={() => addFillElement('quiz')}>+ 퀴즈 박스</button>
           <button type="button"
             title="마지막 면을 활동사진 앨범 템플릿으로 바꿔요"
             onClick={() => {
@@ -4859,6 +4924,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
                 articles={shown} markPending={showPending}
                 reorderable={isOwner} onReorder={reorderShown}
                 onPhotoResize={isOwner ? resizePhoto : null}
+                onElementsChange={isOwner ? saveElements : null}
                 selectedId={isOwner ? selectedId : null}
                 onSelect={isOwner ? (id) => {
                   setGalleryOpen(false); setSettingsOpen(false); setSelectedId(id);
@@ -5011,6 +5077,7 @@ function Sheet({
   markPending = false, snapshot = null,
   reorderable = false, onReorder = null, onPhotoResize = null,
   selectedId = null, onSelect = null, onInlineEdit = null,
+  onElementsChange = null,
 }) {
   const [inlineEdit, setInlineEdit] = useState(null); // {id, field, value}
   const saveInline = () => {
@@ -5288,20 +5355,244 @@ function Sheet({
     </article>
   );
 
-  const renderElements = (pageIdx) => {
-    const items = (settings.elements || []).filter((e) => e.page === pageIdx);
+  // 지면 요소 편집(선생님 미리보기 전용): 점 손잡이로 끌어 면 안 순서와
+  // 면을 바꾸고, 꼭지점으로 너비를 조절한다(단 경계 근처에서는 단에 붙음).
+  const elementsEditable = Boolean(reorderable && onElementsChange);
+  const [selectedElementId, setSelectedElementId] = useState(null);
+  const [elementDrag, setElementDrag] = useState(null); // {id, overId, after, overPage}
+  const elementDragRef = useRef(null);
+  const [elementResizing, setElementResizing] = useState(null); // {id, widthPct, span}
+  const elementResizeRef = useRef(null);
+  const allElements = settings.elements || [];
+  const commitElements = (next, message) => {
+    onElementsChange(next.map((e, i) => ({ ...e, order: i * 10 })), message);
+  };
+  const finishElementDrag = (d) => {
+    if (!d) return;
+    const from = allElements.findIndex((e) => e.id === d.id);
+    if (from < 0) return;
+    const moved = allElements[from];
+    // 제자리에서 눌렀다 놓은 경우(자기 위·같은 면)는 아무것도 안 바꾼다.
+    if (d.overId === d.id && d.overPage === moved.page) return;
+    const rest = allElements.filter((e) => e.id !== d.id);
+    let insertAt; let page;
+    if (d.overId && d.overId !== d.id) {
+      const overIdx = rest.findIndex((e) => e.id === d.overId);
+      if (overIdx < 0) return;
+      page = rest[overIdx].page;
+      insertAt = overIdx + (d.after ? 1 : 0);
+    } else if (d.overPage != null) {
+      page = d.overPage;
+      // 그 면 요소들의 맨 뒤(없으면 면 순서에 맞는 자리)에 넣는다.
+      insertAt = rest.findIndex((e) => e.page > page);
+      if (insertAt < 0) insertAt = rest.length;
+    } else return;
+    if (page === moved.page
+      && rest.slice(0, insertAt).filter((e) => e.page === page).length
+        === allElements.slice(0, from).filter((e) => e.page === page).length
+      && insertAt === from) return;
+    const next = [...rest];
+    next.splice(insertAt, 0, { ...moved, page });
+    commitElements(next, page !== moved.page
+      ? `요소를 ${page + 1}면으로 옮겼어요.` : '요소 순서를 바꿨어요.');
+  };
+  const elementDragHandlers = (el) => {
+    if (!elementsEditable) return {};
+    return {
+      onPointerDown: (e) => {
+        e.preventDefault(); e.stopPropagation();
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        setSelectedElementId(el.id);
+        const d = { id: el.id, overId: el.id, after: false, overPage: el.page };
+        elementDragRef.current = d; setElementDrag(d);
+      },
+      onPointerMove: (e) => {
+        const d = elementDragRef.current;
+        if (!d || d.id !== el.id) return;
+        const overEl = document.elementFromPoint(e.clientX, e.clientY)
+          ?.closest?.('[data-element-id]');
+        if (overEl) {
+          const rect = overEl.getBoundingClientRect();
+          const cy = rect.top + rect.height / 2;
+          const cx = rect.left + rect.width / 2;
+          const after = e.clientY > cy + rect.height * 0.25 ? true
+            : e.clientY < cy - rect.height * 0.25 ? false
+              : e.clientX > cx;
+          const next = {
+            ...d, overId: overEl.dataset.elementId, after,
+            overPage: Number(overEl.dataset.elementPage),
+          };
+          elementDragRef.current = next; setElementDrag(next);
+          return;
+        }
+        const sheetEl = document.elementFromPoint(e.clientX, e.clientY)
+          ?.closest?.('[data-sheet-page]');
+        if (!sheetEl) return;
+        const next = {
+          ...d, overId: null, after: true,
+          overPage: Number(sheetEl.dataset.sheetPage),
+        };
+        elementDragRef.current = next; setElementDrag(next);
+      },
+      onPointerUp: () => {
+        const d = elementDragRef.current;
+        elementDragRef.current = null; setElementDrag(null);
+        finishElementDrag(d);
+      },
+      onPointerCancel: () => { elementDragRef.current = null; setElementDrag(null); },
+      onKeyDown: (e) => {
+        const from = allElements.findIndex((x) => x.id === el.id);
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          // 같은 면 안에서만 순서를 바꾼다. 면 이동은 ←→.
+          const to = from + (e.key === 'ArrowUp' ? -1 : 1);
+          if (to < 0 || to >= allElements.length
+            || allElements[to].page !== el.page) return;
+          const next = [...allElements];
+          [next[from], next[to]] = [next[to], next[from]];
+          commitElements(next, '요소 순서를 바꿨어요.');
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          const page = Math.min(39, Math.max(0,
+            el.page + (e.key === 'ArrowRight' ? 1 : -1)));
+          if (page === el.page) return;
+          commitElements(allElements.map((x) => (x.id === el.id ? { ...x, page } : x)),
+            `요소를 ${page + 1}면으로 옮겼어요.`);
+        }
+      },
+    };
+  };
+  const snapElementWidth = (pct, columns) => {
+    const cols = Math.max(1, columns || 2);
+    const candidates = [
+      ['col1', Math.round(100 / cols)],
+      ['col2', Math.min(100, Math.round(200 / cols))],
+      ['full', 100],
+    ];
+    const hit = candidates.find(([, w]) => Math.abs(w - pct) <= 3);
+    return hit
+      ? { widthPct: hit[1], span: hit[0] }
+      : { widthPct: Math.min(100, Math.max(20, Math.round(pct))), span: null };
+  };
+  const elementResizeHandlers = (el, columns) => {
+    if (!elementsEditable) return {};
+    return {
+      onPointerDown: (e) => {
+        e.preventDefault(); e.stopPropagation();
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        setSelectedElementId(el.id);
+        const box = e.currentTarget.closest('[data-element-id]');
+        const container = e.currentTarget.closest('.sheet-elements');
+        elementResizeRef.current = {
+          id: el.id, startX: e.clientX,
+          startW: box?.getBoundingClientRect().width || 0,
+          containerW: container?.clientWidth || 0, columns,
+          ...snapElementWidth(elementWidthPct(el, columns), columns),
+        };
+        setElementResizing({
+          id: el.id, widthPct: elementResizeRef.current.widthPct,
+          span: elementResizeRef.current.span,
+        });
+      },
+      onPointerMove: (e) => {
+        const r = elementResizeRef.current;
+        if (!r || r.id !== el.id || !r.containerW) return;
+        const pct = ((r.startW + (e.clientX - r.startX)) / r.containerW) * 100;
+        const snapped = snapElementWidth(pct, r.columns);
+        r.widthPct = snapped.widthPct; r.span = snapped.span;
+        setElementResizing({ id: el.id, ...snapped });
+      },
+      onPointerUp: () => {
+        const r = elementResizeRef.current;
+        elementResizeRef.current = null; setElementResizing(null);
+        if (!r) return;
+        const patch = r.span
+          ? { span: r.span, widthPct: null } : { widthPct: r.widthPct };
+        if (patch.span === el.span && !el.widthPct) return;
+        if (!patch.span && patch.widthPct === el.widthPct) return;
+        commitElements(allElements.map((x) => (x.id === el.id ? { ...x, ...patch } : x)),
+          r.span
+            ? `요소 너비를 ${ELEMENT_SPANS.find(([k]) => k === r.span)?.[1]}으로 맞췄어요.`
+            : `요소 너비를 ${r.widthPct}%로 바꿨어요.`);
+      },
+      onPointerCancel: () => { elementResizeRef.current = null; setElementResizing(null); },
+      onKeyDown: (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        const pct = elementWidthPct(el, columns) + (e.key === 'ArrowRight' ? 5 : -5);
+        const snapped = snapElementWidth(pct, columns);
+        const patch = snapped.span
+          ? { span: snapped.span, widthPct: null } : { widthPct: snapped.widthPct };
+        commitElements(allElements.map((x) => (x.id === el.id ? { ...x, ...patch } : x)),
+          '요소 너비를 바꿨어요.');
+      },
+    };
+  };
+  const elementDragClass = (el) => {
+    if (!elementDrag) return '';
+    if (elementDrag.id === el.id) return ' drag-source';
+    if (elementDrag.overId === el.id) {
+      return elementDrag.after ? ' drop-after' : ' drop-before';
+    }
+    return '';
+  };
+  const renderElements = (pageIdx, side) => {
+    const items = allElements.filter((e) => e.page === pageIdx);
     if (items.length === 0) return null;
+    const columns = side?.columns || 2;
     return (
       <section className="sheet-elements" aria-label="지면 요소">
         {items.map((el) => {
-          if (el.type === 'divider') return <hr key={el.id} className="sheet-divider" />;
+          const live = elementResizing?.id === el.id ? elementResizing : null;
+          const pct = live ? live.widthPct : elementWidthPct(el, columns);
+          const basis = pct >= 100 ? '100%' : `calc(${pct}% - 6px)`;
+          const common = {
+            'data-element-id': elementsEditable ? el.id : undefined,
+            'data-element-page': elementsEditable ? pageIdx : undefined,
+            style: { flexBasis: basis, maxWidth: basis },
+            onClick: elementsEditable ? (e) => {
+              if (e.target.closest('button,input,textarea,select,a')) return;
+              setSelectedElementId(el.id);
+            } : undefined,
+          };
+          const selected = elementsEditable && selectedElementId === el.id;
+          const handles = elementsEditable ? (
+            <>
+              <button type="button" className="drag-handle element-drag-handle no-print"
+                title="끌어서 요소 위치를 바꾸세요. 다른 면으로 끌면 그 면으로 옮겨요 (방향키 ↑↓ 순서, ←→ 면)"
+                aria-label={`'${el.title || '요소'}' 요소 이동 손잡이`}
+                {...elementDragHandlers(el)}>⠿</button>
+              <button type="button"
+                className="photo-resize-handle element-resize-handle no-print corner-br"
+                title="끌어서 요소 너비를 바꾸세요. 단 경계 근처에서는 1단·2단·전폭에 붙어요 (방향키 ←→도 돼요)"
+                aria-label={`'${el.title || '요소'}' 요소 너비 조절 꼭지점`}
+                {...elementResizeHandlers(el, columns)} />
+              {live && (
+                <span className="photo-resize-badge element-resize-badge no-print">
+                  {live.span
+                    ? ELEMENT_SPANS.find(([k]) => k === live.span)?.[1]
+                    : `${live.widthPct}%`}
+                </span>
+              )}
+            </>
+          ) : null;
+          const cls = `${selected ? ' selected-element' : ''}${elementDragClass(el)}`;
+          if (el.type === 'divider') {
+            return (
+              <div key={el.id} {...common} className={`sheet-element-wrap${cls}`}>
+                <hr className="sheet-divider" />
+                {handles}
+              </div>
+            );
+          }
           if (el.type === 'schedule') {
             const rows = el.body.split(/\n+/).filter(Boolean).map((line) => {
               const [when, ...rest] = line.split(/[|:]/);
               return [when.trim(), rest.join(' ').trim()];
             });
             return (
-              <div key={el.id} className="sheet-element schedule">
+              <div key={el.id} {...common} className={`sheet-element schedule${cls}`}>
+                {handles}
                 <strong>{el.title || (en ? 'Schedule' : '일정')}</strong>
                 <table><tbody>
                   {rows.map(([when, what], i) => (
@@ -5311,8 +5602,29 @@ function Sheet({
               </div>
             );
           }
+          if (el.type === 'quiz') {
+            const choices = String(el.choices || '').split(/\n+/).filter(Boolean);
+            return (
+              <div key={el.id} {...common} className={`sheet-element quiz${cls}`}>
+                {handles}
+                <strong>{el.title || (en ? 'Quiz' : '퀴즈')}</strong>
+                {el.body.split(/\n+/).map((line, i) => <p key={i}>{line}</p>)}
+                {choices.length > 0 && (
+                  <ol className="quiz-choices">
+                    {choices.map((choice, i) => <li key={i}>{choice}</li>)}
+                  </ol>
+                )}
+                {el.answer && (
+                  <span className="quiz-answer">
+                    {en ? 'Answer' : '정답'}: {el.answer}
+                  </span>
+                )}
+              </div>
+            );
+          }
           return (
-            <div key={el.id} className={`sheet-element ${el.type}`}>
+            <div key={el.id} {...common} className={`sheet-element ${el.type}${cls}`}>
+              {handles}
               <strong>{el.title}</strong>
               {el.body.split(/\n+/).map((line, i) => <p key={i}>{line}</p>)}
             </div>
@@ -5344,6 +5656,7 @@ function Sheet({
         } : sheetVars;
         return (
         <div key={pageIdx} style={pageVars}
+          data-sheet-page={elementsEditable ? pageIdx : undefined}
           className={`sheet ${size.toLowerCase()} style-${tpl.sheetStyle || settings.sheetStyle} ${tpl.colorMode || settings.colorMode} lang-${settings.language} density-${side.density} cols-${side.columns} tpl-${tpl.id} mode-${tpl.mode} theme-${theme.id}${fill ? ' page-fill' : ''}`}>
           {pageIdx === 0 ? (
             <header className="masthead">
@@ -5384,7 +5697,7 @@ function Sheet({
               {en ? 'No approved articles in this issue yet.' : '이 호에는 승인된 기사가 없어요.'}
             </p>
           )}
-          {renderElements(pageIdx)}
+          {renderElements(pageIdx, side)}
           {page.lead && renderArticle(page.lead, 'lead', side, fill)}
           {page.general.length > 0 && (
             <div className="columns">

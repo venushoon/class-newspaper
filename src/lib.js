@@ -188,8 +188,24 @@ export const MASTHEAD_FONTS = [
 ];
 export const ELEMENT_TYPES = [
   ['notice', '알림 박스'], ['schedule', '일정 표'], ['weather', '날씨 칸'],
-  ['quote', '한마디'], ['divider', '구분선'],
+  ['quote', '한마디'], ['quiz', '퀴즈 박스'], ['divider', '구분선'],
 ];
+// 요소 너비: 단 기준(1단/2단/전폭)이 기본이고, 미리보기 꼭지점을 끌면
+// widthPct(20~100%)가 단 너비를 덮는다. 단 경계 근처에서는 단으로 붙는다.
+export const ELEMENT_SPANS = [['col1', '1단'], ['col2', '2단'], ['full', '전폭']];
+export const elementSpanOf = (e) => (
+  ELEMENT_SPANS.some(([k]) => k === e?.span) ? e.span : 'full');
+export function elementWidthPct(e, columns = 2) {
+  const manual = Number(e?.widthPct);
+  if (Number.isFinite(manual) && manual > 0) {
+    return Math.min(100, Math.max(20, Math.round(manual)));
+  }
+  const cols = Math.max(1, Number(columns) || 2);
+  const span = elementSpanOf(e);
+  if (span === 'col1') return Math.round(100 / cols);
+  if (span === 'col2') return Math.min(100, Math.round(200 / cols));
+  return 100;
+}
 export function elementsOf(src) {
   return (Array.isArray(src?.elements) ? src.elements : []).slice(0, 30)
     .filter((e) => e && typeof e === 'object')
@@ -198,6 +214,12 @@ export function elementsOf(src) {
       type: ELEMENT_TYPES.some(([k]) => k === e.type) ? e.type : 'notice',
       title: String(e.title || '').slice(0, 80),
       body: String(e.body || '').slice(0, 1000),
+      // 퀴즈 박스: 보기(한 줄에 하나)와 정답(거꾸로 작게 표시).
+      choices: String(e.choices || '').slice(0, 500),
+      answer: String(e.answer || '').slice(0, 200),
+      span: elementSpanOf(e),
+      widthPct: Number.isFinite(Number(e.widthPct)) && Number(e.widthPct) > 0
+        ? Math.min(100, Math.max(20, Math.round(Number(e.widthPct)))) : null,
       page: Math.min(39, Math.max(0, Math.round(Number(e.page) || 0))),
       order: Number.isFinite(Number(e.order)) ? Number(e.order) : i * 10,
     })).sort((a, b) => a.page - b.page || a.order - b.order);
@@ -466,21 +488,51 @@ export function paginateArticles(articles, size, layout = null) {
         ...rest.filter((a) => !isShort(a)).map((a) => itemOf(a, 'general')),
         ...rest.filter(isShort).map((a) => itemOf(a, 'short')),
       ];
-  // 지면 요소 높이 추정: 일정 표는 줄 수만큼, 알림·날씨·한마디는
-  // 제목+본문 줄 수만큼 차지한다(예전 고정 118px은 긴 일정 표를 과소평가했다).
-  const elementHeight = (e) => {
+  // 지면 요소 높이 추정: 일정 표는 줄 수만큼, 알림·날씨·한마디·퀴즈는
+  // 제목+본문 줄 수만큼 차지한다. 너비가 좁을수록 한 줄 글자 수가 줄어
+  // 높이가 늘어나므로 단 너비(span·widthPct)를 반영한다.
+  const elementHeight = (e, columns) => {
     if (e.type === 'divider') return 34;
+    const frac = elementWidthPct(e, columns) / 100;
+    const cpl = Math.max(12, Math.round(42 * frac));
     if (e.type === 'schedule') {
-      const rows = String(e.body || '').split(/\n+/).filter(Boolean).length;
-      return 44 + Math.max(1, rows) * 32 + 18;
+      const rows = String(e.body || '').split(/\n+/).filter(Boolean);
+      const rowH = rows.reduce((sum, line) => {
+        const what = line.split(/[|:]/).slice(1).join(' ');
+        return sum + Math.max(1, linesOf(what, Math.max(8, Math.round(cpl * 0.7)))) * 32;
+      }, 0);
+      return 44 + Math.max(32, rowH) + 18;
     }
-    return 40 + linesOf(e.body, 42) * 25 + 20;
+    if (e.type === 'quiz') {
+      const choicesH = String(e.choices || '').split(/\n+/).filter(Boolean)
+        .reduce((sum, c) => sum + linesOf(c, cpl) * 24, 0);
+      return 40 + linesOf(e.body, cpl) * 25 + choicesH
+        + (e.answer ? 24 : 0) + 20;
+    }
+    return 40 + linesOf(e.body, cpl) * 25 + 20;
+  };
+  // 요소는 flex 줄바꿈으로 깔린다: 너비 합이 100%를 넘으면 다음 줄로
+  // 내려가고, 줄 높이는 그 줄에서 가장 높은 요소 기준이다. 1단 요소
+  // 둘은 나란히 앉아 한 줄 높이만 차지한다.
+  const elementsHeight = (pageIdx) => {
+    const columns = lay.sideFor(pageIdx).columns;
+    const items = (lay.elements || []).filter((e) => e.page === pageIdx);
+    if (items.length === 0) return 0;
+    let total = 0; let rowW = 0; let rowH = 0; let rows = 0;
+    items.forEach((e) => {
+      const w = elementWidthPct(e, columns);
+      // 화면에서는 flex-basis가 간격 몫을 빼고 잡히므로 너비 합만 본다.
+      if (rowW > 0 && rowW + w > 100.5) {
+        total += rowH; rows += 1; rowW = 0; rowH = 0;
+      }
+      rowW += w;
+      rowH = Math.max(rowH, elementHeight(e, columns));
+    });
+    return total + rowH + rows * 12 + 18;
   };
   const budget = (pageIdx) => Math.max(240, (spec.pageH
     - (pageIdx === 0 ? spec.masthead : spec.smallHeader) - spec.footer) * 0.94
-    - (lay.elements || []).filter((e) => e.page === pageIdx)
-      .reduce((sum, e) => sum + elementHeight(e), 0)
-    - ((lay.elements || []).some((e) => e.page === pageIdx) ? 18 : 0));
+    - elementsHeight(pageIdx));
   const stripHead = (pageIdx) => 44 * DENSITY_FACTOR[lay.sideFor(pageIdx).density];
   const pages = [];
   let page = { lead: null, general: [], shorts: [], album: [] };
