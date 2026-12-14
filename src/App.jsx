@@ -16,6 +16,7 @@ import {
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
   photoSizeOf, hasManualPhotoSize, PHOTO_SIZE_MIN, PHOTO_SIZE_MAX,
   photoPosOf, hasManualPhotoPos, photoWidthOf,
+  densityOf, columnsOf, layoutOf,
 } from './lib.js';
 
 const ARTICLE_TYPES = ['학급 소식', '인터뷰', '자유 기사'];
@@ -60,6 +61,10 @@ const snapshotOf = (r) => {
   if (['classic', 'modern', 'times'].includes(r?.sheetStyle)) snap.sheetStyle = r.sheetStyle;
   if (['color', 'mono'].includes(r?.colorMode)) snap.colorMode = r.colorMode;
   if (['ko', 'en'].includes(r?.language)) snap.language = r.language;
+  if (['roomy', 'normal', 'compact'].includes(r?.densityFirst)) snap.densityFirst = r.densityFirst;
+  if ([2, 3].includes(Number(r?.columnsFirst))) snap.columnsFirst = Number(r.columnsFirst);
+  if (['roomy', 'normal', 'compact'].includes(r?.densityRest)) snap.densityRest = r.densityRest;
+  if ([2, 3].includes(Number(r?.columnsRest))) snap.columnsRest = Number(r.columnsRest);
   if (typeof r?.publisher === 'string') snap.publisher = r.publisher.slice(0, 60);
   if (typeof r?.editorName === 'string') snap.editorName = r.editorName.slice(0, 40);
   if (typeof r?.editorNote === 'string') snap.editorNote = r.editorNote.slice(0, 1000);
@@ -94,6 +99,10 @@ const settingsOf = (room) => ({
   editorName: textOf(room?.editorName).slice(0, 40),
   editorNote: textOf(room?.editorNote).slice(0, 1000),
   acceptingArticles: room?.acceptingArticles !== false,
+  densityFirst: densityOf(room?.densityFirst),
+  columnsFirst: columnsOf(room?.columnsFirst),
+  densityRest: densityOf(room?.densityRest),
+  columnsRest: columnsOf(room?.columnsRest),
 });
 // 참여번호: 선생님이 직접 정한다(영어·한글·숫자·특수기호 혼합, 공백 없이 4~20자).
 // 기자실 문서 ID(내부 번호)와 분리해 joinCodes 매핑으로 조회하므로, 참여번호를
@@ -249,10 +258,24 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
     publisher: textOf(record.publisher).slice(0, 60),
     editorName: textOf(record.editorName).slice(0, 40),
     editorNote: textOf(record.editorNote).slice(0, 1000),
+    densityFirst: densityOf(record.densityFirst),
+    columnsFirst: columnsOf(record.columnsFirst),
+    densityRest: densityOf(record.densityRest),
+    columnsRest: columnsOf(record.columnsRest),
     ready: false,
     updatedAt: serverTimestamp(),
   };
-  await setDoc(pubRef, pubMeta);
+  try {
+    await setDoc(pubRef, pubMeta);
+  } catch (e) {
+    // 레이아웃 필드 규칙 게시 전이면 공개본 쓰기가 거부된다.
+    // 레이아웃만 빼고 다시 써서 발행 자체는 막히지 않게 한다(기본 배치).
+    if (e?.code !== 'permission-denied') throw e;
+    const {
+      densityFirst, columnsFirst, densityRest, columnsRest, ...restMeta
+    } = pubMeta;
+    await setDoc(pubRef, restMeta);
+  }
 
   const sorted = [...(Array.isArray(approvedArticles) ? approvedArticles : [])].sort(byOrder);
   const nextIds = new Set(sorted.map((a) => a.id));
@@ -347,6 +370,8 @@ async function publishIssue(room, articles, ownerUid, showToast) {
     sheetStyle: snapSettings.sheetStyle, colorMode: snapSettings.colorMode,
     language: snapSettings.language, publisher: snapSettings.publisher,
     editorName: snapSettings.editorName, editorNote: snapSettings.editorNote,
+    densityFirst: snapSettings.densityFirst, columnsFirst: snapSettings.columnsFirst,
+    densityRest: snapSettings.densityRest, columnsRest: snapSettings.columnsRest,
   };
   const pubId = await writePublicIssueSnapshot({
     ownerUid,
@@ -2576,6 +2601,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         publisher: pastRecord.publisher ?? roomSettings.publisher,
         editorName: pastRecord.editorName ?? roomSettings.editorName,
         editorNote: pastRecord.editorNote ?? roomSettings.editorNote,
+        densityFirst: densityOf(pastRecord.densityFirst ?? roomSettings.densityFirst),
+        columnsFirst: columnsOf(pastRecord.columnsFirst ?? roomSettings.columnsFirst),
+        densityRest: densityOf(pastRecord.densityRest ?? roomSettings.densityRest),
+        columnsRest: columnsOf(pastRecord.columnsRest ?? roomSettings.columnsRest),
         acceptingArticles: roomSettings.acceptingArticles,
       });
     } else {
@@ -2603,6 +2632,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           publisher: f.publisher.trim().slice(0, 60),
           editorName: f.editorName.trim().slice(0, 40),
           editorNote: f.editorNote.trim().slice(0, 1000),
+          densityFirst: densityOf(f.densityFirst), columnsFirst: columnsOf(f.columnsFirst),
+          densityRest: densityOf(f.densityRest), columnsRest: columnsOf(f.columnsRest),
         }
         : r));
       setBusy(true);
@@ -2637,6 +2668,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       publisher: f.publisher.trim().slice(0, 60),
       editorName: f.editorName.trim().slice(0, 40),
       editorNote: f.editorNote.trim().slice(0, 1000),
+      densityFirst: densityOf(f.densityFirst), columnsFirst: columnsOf(f.columnsFirst),
+      densityRest: densityOf(f.densityRest), columnsRest: columnsOf(f.columnsRest),
       acceptingArticles: f.acceptingArticles,
     };
     setBusy(true);
@@ -2648,6 +2681,18 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       onRoomChange(data);
       showToast('신문 설정을 저장했어요.');
     } catch (e) {
+      // 레이아웃 필드 규칙 게시 전이면 레이아웃만 빼고 저장한다.
+      if (e?.code === 'permission-denied') {
+        try {
+          const {
+            densityFirst, columnsFirst, densityRest, columnsRest, ...restData
+          } = data;
+          await writeDoc(roomRef, restData);
+          onRoomChange(restData);
+          showToast('설정을 저장했어요. 다만 지면 레이아웃은 새 규칙을 게시한 뒤에 저장돼요.');
+          return;
+        } catch { /* 아래 실패 안내로 */ }
+      }
       showToast(e?.code === 'permission-denied'
         ? '설정 저장이 거부됐어요. 이 기자실의 주인 계정인지 확인해 주세요.'
         : `설정 저장 실패: ${e.message}`);
@@ -3241,6 +3286,30 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           </div>
           <p className="hint">지면은 고른 크기의 비율로 짜이고, 인쇄 창에서 그 크기로 맞춰 인쇄해요. A2는 대판이라 한 면에 기사가 더 많이 들어가요.</p>
 
+          <h3>지면 레이아웃</h3>
+          <p className="hint">밀도는 글자 크기·줄 간격·여백을 함께 바꿔요. 1면과 2면 이후를 따로 정할 수 있어요(예: 1면은 여유 있게, 2면부터는 촘촘하게). 발행하면 그 호 설정으로 저장돼 지난호는 그때 모습으로 남아요.</p>
+          {[['densityFirst', 'columnsFirst', '1면'], ['densityRest', 'columnsRest', '2면부터']].map(([dKey, cKey, label]) => (
+            <div key={dKey} className="layout-row">
+              <strong>{label}</strong>
+              <div className="segmented" role="group" aria-label={`${label} 밀도`}>
+                {[['roomy', '여유 있게'], ['normal', '보통'], ['compact', '촘촘하게']].map(([key, text]) => (
+                  <button key={key} type="button"
+                    className={settingsForm[dKey] === key ? 'on' : ''}
+                    aria-pressed={settingsForm[dKey] === key}
+                    onClick={() => setSettingsForm({ ...settingsForm, [dKey]: key })}>{text}</button>
+                ))}
+              </div>
+              <div className="segmented" role="group" aria-label={`${label} 일반 기사 단 수`}>
+                {[2, 3].map((n) => (
+                  <button key={n} type="button"
+                    className={settingsForm[cKey] === n ? 'on' : ''}
+                    aria-pressed={settingsForm[cKey] === n}
+                    onClick={() => setSettingsForm({ ...settingsForm, [cKey]: n })}>{n}단</button>
+                ))}
+              </div>
+            </div>
+          ))}
+
           <button className="primary big" disabled={busy} onClick={saveSettings}>설정 저장</button>
         </main>
       )}
@@ -3752,7 +3821,12 @@ function Sheet({
   const size = sizeOf(sizeProp || snap.size || room.size);
   const settings = settingsOf(effRoom);
   const en = settings.language === 'en';
-  const pages = useMemo(() => paginateArticles(articles, size), [articles, size]);
+  const layout = layoutOf(settings);
+  const pages = useMemo(
+    () => paginateArticles(articles, size, layout),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [articles, size, layout.first.density, layout.first.columns,
+      layout.rest.density, layout.rest.columns]);
   const totalPages = pages.length;
   const dateLabel = en && /^\d{4}-\d{2}-\d{2}$/.test(date || '')
     ? new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })
@@ -3802,7 +3876,7 @@ function Sheet({
     <div className={`issue-sheets${reorderable ? ' reorderable' : ''}`}>
       {pages.map((page, pageIdx) => (
         <div key={pageIdx}
-          className={`sheet ${size.toLowerCase()} style-${settings.sheetStyle} ${settings.colorMode} lang-${settings.language}`}>
+          className={`sheet ${size.toLowerCase()} style-${settings.sheetStyle} ${settings.colorMode} lang-${settings.language} density-${pageIdx === 0 ? layout.first.density : layout.rest.density} cols-${pageIdx === 0 ? layout.first.columns : layout.rest.columns}`}>
           {pageIdx === 0 ? (
             <header className="masthead">
               <div className="masthead-meta">

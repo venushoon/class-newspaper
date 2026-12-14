@@ -186,9 +186,43 @@ function articleHeight(a, kind, spec) {
     + linesOf(a.body, spec.shortCpl) * spec.lh + 30;
 }
 
+// 지면 레이아웃: 밀도(여유/보통/촘촘)와 일반 기사 단 수(2/3)를
+// 1면과 2면 이후로 따로 정할 수 있다. 기본값(보통·2단)은 기존 지면과 같다.
+export const DENSITIES = ['roomy', 'normal', 'compact'];
+export const densityOf = (v) => (DENSITIES.includes(v) ? v : 'normal');
+export const columnsOf = (v) => (Number(v) === 3 ? 3 : 2);
+export function layoutOf(src) {
+  return {
+    first: { density: densityOf(src?.densityFirst), columns: columnsOf(src?.columnsFirst) },
+    rest: { density: densityOf(src?.densityRest), columns: columnsOf(src?.columnsRest) },
+  };
+}
+const DENSITY_FACTOR = { roomy: 1.15, normal: 1, compact: 0.87 };
+// 밀도만큼 글자·줄 간격·여백이 커지거나 작아지는 것으로 높이 추정을 바꾼다.
+// 사진 높이는 너비 % 기준이라 그대로 둔다.
+function specFor(size, density) {
+  const base = PAGE_SPEC[size] || PAGE_SPEC.A3;
+  const f = DENSITY_FACTOR[densityOf(density)];
+  if (f === 1) return base;
+  return {
+    ...base, lh: base.lh * f,
+    leadCpl: Math.max(10, Math.round(base.leadCpl / f)),
+    genCpl: Math.max(8, Math.round(base.genCpl / f)),
+    shortCpl: Math.max(8, Math.round(base.shortCpl / f)),
+    leadTitleCpl: Math.max(8, Math.round(base.leadTitleCpl / f)),
+    genTitleCpl: Math.max(6, Math.round(base.genTitleCpl / f)),
+    shortTitleCpl: Math.max(6, Math.round(base.shortTitleCpl / f)),
+  };
+}
+
 // articles: 승인 기사 배열(순서 유지). 반환: 면 배열 [{lead, general[], shorts[]}]
-export function paginateArticles(articles, size) {
-  const spec = PAGE_SPEC[size] || PAGE_SPEC.A3;
+// layout: layoutOf() 결과. 면마다 밀도·단 수가 달라 기사 차지 높이가
+// 1면과 2면 이후에서 다를 수 있어, 넣을 면 기준으로 비용을 계산한다.
+export function paginateArticles(articles, size, layout = null) {
+  const lay = layout && layout.first && layout.rest ? layout : layoutOf(null);
+  const specFirst = specFor(size, lay.first.density);
+  const specRest = specFor(size, lay.rest.density);
+  const spec = specFirst;
   // 본문·표제가 비어 있는 옛/깨진 기사 문서가 섞여도 지면이 통째로
   // 죽지 않게 문자열로 정규화한다.
   const sorted = (Array.isArray(articles) ? articles : [])
@@ -210,30 +244,46 @@ export function paginateArticles(articles, size) {
   // 그대로라 미리보기가 안 바뀐 것처럼 보였다.
   const lead = sorted[0] || null;
   const rest = sorted.slice(1);
+  // 일반 기사는 단 수만큼 나눠 면을 차지한다(2단이면 1/2, 3단이면 1/3).
+  const costsOf = (a, kind) => ({
+    first: articleHeight(a, kind, specFirst)
+      / (kind === 'general' ? lay.first.columns : kind === 'short' ? 3 : 1),
+    rest: articleHeight(a, kind, specRest)
+      / (kind === 'general' ? lay.rest.columns : kind === 'short' ? 3 : 1),
+  });
   const items = [
-    ...(lead ? [{ a: lead, kind: 'lead', cost: articleHeight(lead, 'lead', spec) }] : []),
+    ...(lead ? [{ a: lead, kind: 'lead', costs: costsOf(lead, 'lead') }] : []),
     // 사진 있는 기사는 짧아도 짧은 소식 띠(사진 미표시)로 보내지 않는다.
     ...rest.filter((a) => a.photo || a.body.replace(/\s/g, '').length >= 150)
-      .map((a) => ({ a, kind: 'general', cost: articleHeight(a, 'general', spec) / 2 })),
+      .map((a) => ({ a, kind: 'general', costs: costsOf(a, 'general') })),
     ...rest.filter((a) => !a.photo && a.body.replace(/\s/g, '').length < 150)
-      .map((a) => ({ a, kind: 'short', cost: articleHeight(a, 'short', spec) / 3, strip: true })),
+      .map((a) => ({ a, kind: 'short', costs: costsOf(a, 'short'), strip: true })),
   ];
   const budget = (pageIdx) => (spec.pageH
     - (pageIdx === 0 ? spec.masthead : spec.smallHeader) - spec.footer) * 0.94;
+  const stripHead = (pageIdx) => 44
+    * DENSITY_FACTOR[pageIdx === 0 ? lay.first.density : lay.rest.density];
   const pages = [];
   let page = { lead: null, general: [], shorts: [] };
   let used = 0;
   const pushPage = () => { pages.push(page); page = { lead: null, general: [], shorts: [] }; used = 0; };
   for (const item of items) {
-    const stripCost = item.strip && page.shorts.length === 0 ? 44 : 0; // 짧은 소식 머리
+    let pageIdx = pages.length;
+    let cost = pageIdx === 0 ? item.costs.first : item.costs.rest;
+    let stripCost = item.strip && page.shorts.length === 0 ? stripHead(pageIdx) : 0;
     const hasContent = page.lead || page.general.length || page.shorts.length;
-    if (hasContent && used + stripCost + item.cost > budget(pages.length)) pushPage();
+    if (hasContent && used + stripCost + cost > budget(pageIdx)) {
+      pushPage();
+      pageIdx = pages.length;
+      cost = pageIdx === 0 ? item.costs.first : item.costs.rest;
+      stripCost = item.strip ? stripHead(pageIdx) : 0;
+    }
     // 기사 하나가 한 면보다 길어도 그 면에 통째로 넣는다(빈 면·무한 루프 방지).
     // 인쇄 시 그 기사만 면을 넘겨 이어진다.
     if (item.kind === 'lead') page.lead = item.a;
     else if (item.kind === 'general') page.general.push(item.a);
-    else { if (page.shorts.length === 0) used += 44; page.shorts.push(item.a); }
-    used += item.cost;
+    else { if (page.shorts.length === 0) used += stripCost; page.shorts.push(item.a); }
+    used += cost;
   }
   if (page.lead || page.general.length || page.shorts.length || pages.length === 0) pages.push(page);
   return pages;

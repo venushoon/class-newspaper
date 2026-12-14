@@ -83,7 +83,9 @@ service cloud.firestore {
       return d.keys().hasOnly([
           'ownerUid', 'issue', 'date', 'name', 'size',
           'sheetStyle', 'colorMode', 'language',
-          'publisher', 'editorName', 'editorNote', 'ready', 'updatedAt'
+          'publisher', 'editorName', 'editorNote',
+          'densityFirst', 'columnsFirst', 'densityRest', 'columnsRest',
+          'ready', 'updatedAt'
         ])
         && d.keys().hasAll(['ownerUid', 'issue', 'name', 'ready'])
         && d.ownerUid is string && d.ownerUid == request.auth.uid
@@ -98,6 +100,10 @@ service cloud.firestore {
         && d.get('publisher', '') is string && d.get('publisher', '').size() <= 60
         && d.get('editorName', '') is string && d.get('editorName', '').size() <= 40
         && d.get('editorNote', '') is string && d.get('editorNote', '').size() <= 1000
+        && d.get('densityFirst', 'normal') in ['roomy', 'normal', 'compact']
+        && d.get('columnsFirst', 2) in [2, 3]
+        && d.get('densityRest', 'normal') in ['roomy', 'normal', 'compact']
+        && d.get('columnsRest', 2) in [2, 3]
         && d.ready is bool
         && (!('updatedAt' in d) || d.updatedAt is timestamp);
     }
@@ -217,6 +223,10 @@ service cloud.firestore {
         && d.get('editorName', '').size() <= 40
         && d.get('editorNote', '') is string
         && d.get('editorNote', '').size() <= 1000
+        && d.get('densityFirst', 'normal') in ['roomy', 'normal', 'compact']
+        && d.get('columnsFirst', 2) in [2, 3]
+        && d.get('densityRest', 'normal') in ['roomy', 'normal', 'compact']
+        && d.get('columnsRest', 2) in [2, 3]
         && (!('joinCode' in d)
           || (d.joinCode is string
             && d.joinCode.size() >= 4
