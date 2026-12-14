@@ -2578,3 +2578,156 @@ html { scrollbar-gutter: stable; }
   .issue-sheets.reorderable .shorts-grid article { padding-right: 0; }
   .sheet figure.article-photo.resizable { outline: none; }
 }
+
+/* ============================================================
+   미리보기 도구줄 고정 + 신문 설정 패널 + 정렬 전수 (2026-12-15)
+   도구줄은 지면 크기(A2/A3/A4)·배율과 무관하게 화면 너비 기준으로
+   고정하고, 지면만 아래에서 커졌다 작아진다.
+   ============================================================ */
+.preview-tools {
+  width: 100%; max-width: 1200px; margin: 0 auto 14px;
+}
+.preview-tools.tools-a2, .preview-tools.tools-a3, .preview-tools.tools-a4 {
+  max-width: 1200px;
+}
+.tool-group-end { margin-left: auto; }
+@media (max-width: 640px) {
+  .tool-group-end { margin-left: 0; }
+}
+
+/* 신문 설정 패널: 템플릿 갤러리와 같은 옆 패널, 좁은 폭에 맞춘 폼 */
+.settings-panel { color: var(--chalk); }
+.settings-panel h3 {
+  font-family: var(--display); font-size: 20px; letter-spacing: 1px;
+  margin: 18px 0 8px; color: var(--chalk);
+}
+.settings-panel .hint { color: rgba(255, 253, 240, .78); }
+.settings-panel .label-note, .settings-panel .step-optional {
+  color: rgba(255, 253, 240, .7);
+}
+.settings-panel label { margin: 8px 0; font-size: 14.5px; }
+.settings-panel input, .settings-panel select, .settings-panel textarea {
+  height: 44px; min-height: 44px; margin-top: 5px;
+  padding: 0 12px; font-size: 15.5px;
+}
+.settings-panel textarea { height: auto; min-height: 76px; padding: 10px 12px; }
+.settings-panel input[type="range"] { height: 28px; min-height: 28px; padding: 0; }
+.settings-panel input[type="color"] { height: 44px; padding: 4px; }
+.settings-panel input[type="file"] { height: auto; padding: 9px 12px; font-size: 14px; }
+.settings-panel .settings-grid { grid-template-columns: minmax(0, 1fr); gap: 0 14px; }
+.settings-panel .style-cards { gap: 7px; }
+.settings-panel .style-card { padding: 10px 4px 8px; min-height: 64px; }
+.settings-panel .style-card strong { font-size: 19px; }
+.settings-panel .style-card.style-times strong { font-size: 22px; }
+.settings-panel .style-card span { font-size: 12px; }
+.settings-panel .segmented button {
+  height: 42px; min-height: 42px; padding: 0 6px; font-size: 14.5px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.settings-panel .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.settings-panel .theme-card { min-height: 68px; padding: 9px 10px; }
+.settings-panel .check-row {
+  display: flex; align-items: center; gap: 9px; min-height: 40px; margin: 4px 0;
+}
+.settings-panel .primary.big {
+  width: 100%; height: 48px; min-height: 48px; margin-top: 16px;
+  font-size: 19px; padding: 0 16px;
+}
+.settings-panel .past-edit-banner { margin-bottom: 10px; }
+.settings-panel .layout-row { gap: 7px; }
+.settings-panel .layout-row > strong { flex: 0 0 100%; }
+.settings-panel .layout-row .segmented { flex: 1 1 0; min-width: 0; }
+.settings-panel .row { align-items: center; gap: 8px; }
+.settings-panel .row > input { margin-top: 0; }
+.settings-panel button { box-shadow: none; }
+.settings-panel button:hover:not(:disabled),
+.settings-panel button:active:not(:disabled) { transform: none; }
+
+/* 요소 추가·편집: 라벨-입력칸 한 줄, 버튼 높이 통일 */
+.element-add-row {
+  display: flex; flex-wrap: wrap; gap: 7px; margin: 8px 0 4px;
+}
+.element-add-row button {
+  flex: 1 1 calc(33.333% - 5px); height: 42px; min-height: 42px;
+  padding: 0 8px; font-size: 14.5px; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.element-editor { gap: 8px; }
+.element-editor-head {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.element-editor-head > strong { flex: 0 0 auto; font-size: 16px; }
+.element-page-label {
+  display: inline-flex; align-items: center; gap: 7px;
+  margin: 0; flex: 0 0 auto; font-size: 14.5px;
+}
+.element-page-label input[type="number"] {
+  width: 62px; height: 40px; min-height: 40px; margin: 0;
+  padding: 0 8px; text-align: center; font-size: 15.5px;
+}
+.element-editor-actions {
+  display: inline-flex; gap: 6px; margin-left: auto;
+}
+.element-editor-actions button {
+  height: 40px; min-height: 40px; padding: 0 12px; font-size: 14px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.element-editor > input, .element-editor > textarea { margin-top: 0; }
+.settings-panel .element-editor { border-color: rgba(255, 253, 240, .4); padding: 10px; }
+.settings-panel .element-editor > input { height: 42px; min-height: 42px; }
+.settings-panel .element-editor > textarea { min-height: 64px; }
+
+/* 빈 구석 제안 바 */
+.fill-suggest {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+  max-width: 1200px; margin: 0 auto 14px; padding: 9px 12px;
+  border: 1px dashed rgba(255, 253, 240, .45); border-radius: 10px;
+  background: rgba(255, 253, 240, .06); color: var(--chalk);
+  font-size: 14.5px;
+}
+.fill-suggest > span { flex: 1 1 260px; min-width: 0; line-height: 1.5; }
+.fill-suggest button {
+  height: 38px; min-height: 38px; padding: 0 13px; font-size: 14px;
+  border-width: 1.5px; border-radius: 7px; box-shadow: none;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.fill-suggest button:hover:not(:disabled) { transform: none; }
+.fill-suggest-close { background: transparent; color: var(--chalk); border-color: rgba(255, 253, 240, .5); }
+
+/* ============================================================
+   면 채우기: 단 균형 + 세로 맞춤 (빈 비율만큼 간격·줄 간격 분배)
+   ============================================================ */
+.sheet { --body-lh: 1.8; --article-gap: 20px; }
+.sheet.density-roomy { --body-lh: 1.95; --article-gap: 28px; }
+.sheet.density-compact { --body-lh: 1.6; --article-gap: 12px; }
+.sheet.page-fill .columns { column-fill: balance; }
+.sheet.page-fill .body-text {
+  line-height: calc(var(--body-lh) + var(--fill-lh, 0));
+}
+.sheet.page-fill .general-article {
+  margin-bottom: calc(var(--article-gap) + var(--fill-gap, 0px));
+}
+.sheet.page-fill .lead-article {
+  margin-bottom: calc(18px + var(--fill-gap, 0px));
+  padding-bottom: calc(18px + var(--fill-gap, 0px) * 0.5);
+}
+.sheet.page-fill .album-section,
+.sheet.page-fill .shorts-strip,
+.sheet.page-fill .editor-note {
+  margin-top: calc(14px + var(--fill-gap, 0px));
+}
+.sheet.page-fill .sheet-elements {
+  gap: calc(12px + var(--fill-gap, 0px) * 0.6);
+  margin-bottom: calc(18px + var(--fill-gap, 0px));
+}
+.sheet.page-fill .album-grid,
+.sheet.page-fill .shorts-grid {
+  gap: calc(18px + var(--fill-gap, 0px) * 0.7);
+}
+.sheet.page-fill .pull-quote {
+  margin-top: calc(14px + var(--fill-gap, 0px) * 0.5);
+  margin-bottom: calc(14px + var(--fill-gap, 0px) * 0.5);
+}
+@media print {
+  .fill-suggest, .settings-panel { display: none !important; }
+}

@@ -198,6 +198,8 @@ export function designOf(src) {
       && src.mastheadLogo.startsWith('data:image/')
       ? src.mastheadLogo.slice(0, 300000) : '',
     showHeaderFooter: src?.showHeaderFooter !== false,
+    // 면 채우기(단 균형·세로 맞춤·사진 자동 확대). 기본 켜짐.
+    pageFill: src?.pageFill !== false,
     elements: elementsOf(src),
   };
 }
@@ -451,6 +453,9 @@ export function paginateArticles(articles, size, layout = null) {
   let page = { lead: null, general: [], shorts: [], album: [] };
   let used = 0;
   const pushPage = () => {
+    // 면 채우기용: 이 면이 예산을 얼마나 썼는지 남긴다.
+    page.used = used;
+    page.budget = budget(pages.length);
     pages.push(page);
     page = { lead: null, general: [], shorts: [], album: [] };
     used = 0;
@@ -474,6 +479,26 @@ export function paginateArticles(articles, size, layout = null) {
     else { if (page.shorts.length === 0) used += stripCost; page.shorts.push(item.a); }
     used += cost;
   }
-  if (hasContentOf(page) || pages.length === 0) pages.push(page);
+  if (hasContentOf(page) || pages.length === 0) {
+    page.used = used;
+    page.budget = budget(pages.length);
+    pages.push(page);
+  }
   return pages;
+}
+
+// 면 채우기(세로 맞춤): 면 아래 빈 비율(slack 0~1)을 기사 간 간격·
+// 줄 간격·사진 크기에 조금씩 나눠 채운다. 과하지 않게 상한을 둔다.
+// slack 0.1 이하면 거의 안 건드리고, 0.5 이상이어도 상한에서 멈춘다.
+export function pageFillOf(page) {
+  const budget = Number(page?.budget) || 0;
+  const used = Number(page?.used) || 0;
+  const slack = budget > 0 ? Math.min(1, Math.max(0, 1 - used / budget)) : 0;
+  const t = Math.min(1, Math.max(0, (slack - 0.08) / 0.42)); // 0~1 강도
+  return {
+    slack,
+    gap: Math.round(t * 34), // 기사·섹션 간격 추가 px (최대 34)
+    lineHeight: Math.round(t * 18) / 100, // 본문 줄 간격 추가 (최대 0.18)
+    photoScale: 1 + t * 0.18, // 수동 크기 없는 사진 확대 (최대 18%)
+  };
 }

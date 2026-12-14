@@ -94,6 +94,7 @@ service cloud.firestore {
         && (d.get('mastheadLogo', '') == ''
           || d.get('mastheadLogo', '').matches('data:image/.*'))
         && d.get('showHeaderFooter', true) is bool
+        && d.get('pageFill', true) is bool
         && d.get('elements', []) is list
         && d.get('elements', []).size() <= 30;
     }
@@ -120,7 +121,7 @@ service cloud.firestore {
           'densityFirst', 'columnsFirst', 'densityRest', 'columnsRest',
           'templateFirst', 'templateRest', 'pageLayouts',
           'theme', 'mastheadFont', 'mastheadScale', 'mastheadColor',
-          'mastheadLogo', 'showHeaderFooter', 'elements', 'views',
+          'mastheadLogo', 'showHeaderFooter', 'pageFill', 'elements', 'views',
           'ready', 'updatedAt'
         ])
         && d.keys().hasAll(['ownerUid', 'issue', 'name', 'ready'])
