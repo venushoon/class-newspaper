@@ -1075,6 +1075,7 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
   const [quote, setQuote] = useState(draft.quote || '');
   const [useQuote, setUseQuote] = useState(draft.useQuote === true); // 기본 해제
   const [busy, setBusy] = useState(false);
+  const [resubmitId, setResubmitId] = useState(null); // 반려 기사 수정 중이면 그 기사 id
   const [issueNotice, setIssueNotice] = useState('');
   // 내 기사 상태: 제출할 때 익명 uid를 기사에 저장하고, 같은 uid 기사만
   // 조회한다(규칙이 본인 기사 읽기를 허용). 다른 기기·브라우저에서는
@@ -1189,6 +1190,26 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
         // 아니라 거부될 수 있어, 그때는 uid를 빼고 다시 낸다(아래 폴백).
         ...(submitUid ? { uid: submitUid } : {}),
       };
+      if (resubmitId) {
+        // 반려 기사 수정: 새 기사를 만들지 않고 같은 기사를 검토 중으로
+        // 되돌린다. 선생님 목록에도 그 기사 하나로 다시 보인다.
+        try {
+          await updateDoc(doc(db, 'rooms', room.code, 'articles', resubmitId), {
+            ...payload, rejectReason: deleteField(), photoSize: deleteField(),
+          });
+        } catch (e) {
+          if (e?.code === 'permission-denied') {
+            throw new Error('다시 제출이 막혔어요. 선생님이 새 규칙을 게시한 뒤에 다시 해 주세요. 쓴 글은 그대로 있어요.');
+          }
+          throw e;
+        }
+        try { sessionStorage.removeItem(draftKey); } catch {}
+        setResubmitId(null);
+        setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption('');
+        setQuote(''); setUseQuote(false); setSix({});
+        onSubmitted('고친 기사를 다시 제출했어요. 선생님이 다시 검토해요.');
+        return;
+      }
       let submittedWithoutUid = false;
       const trySubmit = async (data) => {
         try {
@@ -1320,7 +1341,8 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
           </>
         )}
         <button className="primary big submit-btn" disabled={busy || room.acceptingArticles === false} onClick={submit}>
-          {room.acceptingArticles === false ? '기사 접수 마감' : '5단계 · 기사 제출하기'}
+          {room.acceptingArticles === false ? '기사 접수 마감'
+            : resubmitId ? '5단계 · 고쳐서 다시 제출하기' : '5단계 · 기사 제출하기'}
         </button>
       </section>
       </div>
@@ -1409,6 +1431,7 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
             </details>
             {a.status === 'rejected' && (
               <button type="button" className="primary" onClick={() => {
+                setResubmitId(a.id);
                 setType(ARTICLE_TYPES.includes(a.type) ? a.type : ARTICLE_TYPES[0]);
                 setTitle(textOf(a.title));
                 setSubtitle(textOf(a.subtitle));
@@ -1700,8 +1723,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     approved: visibleArticles.filter((a) => a.status === 'approved').length,
     rejected: visibleArticles.filter((a) => a.status === 'rejected').length,
   };
+  // 전체 목록에서는 반려 기사를 숨긴다(반려 칩에서만 보인다).
+  // 학생이 고쳐 다시 제출하면 검토 중이 돼 전체 목록에 다시 나타난다.
   const listedArticles = statusFilter === 'all'
-    ? visibleArticles
+    ? visibleArticles.filter((a) => a.status !== 'rejected')
     : visibleArticles.filter((a) => a.status === statusFilter);
   // 명단 대비 제출 현황판: 보고 있는 호 기사 기준으로 학생별 제출 여부와
   // 승인/검토 중/반려 수를 센다. 명단에 없는 이름으로 낸 기사도 따로 센다.
