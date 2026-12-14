@@ -4,7 +4,7 @@ import { textOf, byOrder, publicLink, isPubId, copyText } from './util.js';
 // 학부모용 발행신문 링크와 신문 목록(편집실 첫 메뉴) 화면.
 // App.jsx에서 목록 화면만 분리한 파일이다.
 
-// 학부모용 발행신문 링크(?view=pubId): 무작위 공개 ID만 쓰며 방 코드를 노출하지 않는다.
+// 학부모용 발행신문 링크(?view=pubId): 무작위 공개 ID만 쓰며 기자실 코드를 노출하지 않는다.
 export const parentLink = (pubId) => publicLink(pubId);
 // 가정통신문에 붙여넣을 학부모 안내 문구.
 export const parentNoticeText = (room, rec) => {

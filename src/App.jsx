@@ -35,7 +35,7 @@ const SIX_W = [
 const issueOf = (a, room) => String(a?.issue ?? room?.issue ?? '1');
 // 호별 쿼리는 복합 인덱스를 피하려고 orderBy 없이 읽고 여기서 정렬한다.
 
-// Firestore 문서 형태가 예상과 달라도(옛 방, 수동 수정 등) 화면이
+// Firestore 문서 형태가 예상과 달라도(옛 기자실, 수동 수정 등) 화면이
 // 통째로 죽지 않게 배열·문자열로 정규화해서 쓴다.
 const asArray = (v) => (Array.isArray(v) ? v : []);
 // 명단 정규화 공통: trim·20자 자르기·중복 제거·200명 상한.
@@ -50,7 +50,7 @@ const normalizeRoster = (list) => [...new Set(
 const studentsOf = (room) => normalizeRoster(room?.students);
 // 발행 스냅샷: 발행할 때 그 호의 설정(신문 이름·발행처·발행인·편집장의 말·
 // 스타일·컬러/흑백·언어·크기)을 publishedIssues 기록에 함께 저장한다.
-// 지난호 지면·학부모 링크는 현재 방 설정이 아니라 이 스냅샷으로 그린다.
+// 지난호 지면·학부모 링크는 현재 기자실 설정이 아니라 이 스냅샷으로 그린다.
 // 스냅샷이 없는 옛 호 기록은 {issue, date}만 남아 현재 설정으로 폴백한다.
 const snapshotOf = (r) => {
   const snap = {};
@@ -75,7 +75,7 @@ const publishedOf = (room) => asArray(room?.publishedIssues)
   }))
   .sort((x, y) => Number(x.issue) - Number(y.issue));
 
-// 신문 설정(지면 스타일·컬러·언어·발행 정보·기사 접수). 옛 방에는 필드가
+// 신문 설정(지면 스타일·컬러·언어·발행 정보·기사 접수). 옛 기자실에는 필드가
 // 없으므로 기본값으로 정규화한다. 기사 마감은 삭제 때 쓰는 status:'closed'와
 // 섞이지 않게 acceptingArticles 필드로 따로 둔다.
 const SHEET_STYLES = [
@@ -95,8 +95,8 @@ const settingsOf = (room) => ({
   acceptingArticles: room?.acceptingArticles !== false,
 });
 // 참여번호: 선생님이 직접 정한다(영어·한글·숫자·특수기호 혼합, 공백 없이 4~20자).
-// 방 문서 ID(내부 번호)와 분리해 joinCodes 매핑으로 조회하므로, 참여번호를
-// 바꿔도 방 문서·기사는 그대로고 매핑 교체만으로 옛 번호가 즉시 무효가 된다.
+// 기자실 문서 ID(내부 번호)와 분리해 joinCodes 매핑으로 조회하므로, 참여번호를
+// 바꿔도 기자실 문서·기사는 그대로고 매핑 교체만으로 옛 번호가 즉시 무효가 된다.
 const normalizeJoinCode = (v) => String(v ?? '').trim();
 const validJoinCode = (v) => {
   const code = normalizeJoinCode(v);
@@ -111,8 +111,8 @@ const joinCodeDocId = (code) => `jc-${encodeURIComponent(normalizeJoinCode(code)
 // 참여 링크(?code=)에서 참여번호를 읽는다. 옛 숫자 코드 링크도 그대로 받는다.
 const paramCode = (v) => (validJoinCode(v) ? normalizeJoinCode(v) : '');
 
-// 참여번호 설정/변경: 중복 검사와 매핑 교체, 방 문서 joinCode 기록을
-// 한 트랜잭션으로 처리한다. 다른 방이 쓰는 번호면 'join-code-duplicate' 오류.
+// 참여번호 설정/변경: 중복 검사와 매핑 교체, 기자실 문서 joinCode 기록을
+// 한 트랜잭션으로 처리한다. 다른 기자실이 쓰는 번호면 'join-code-duplicate' 오류.
 async function setRoomJoinCode({ roomId, ownerUid, nextCode, prevCode }) {
   const next = normalizeJoinCode(nextCode);
   const prev = normalizeJoinCode(prevCode);
@@ -135,8 +135,8 @@ async function setRoomJoinCode({ roomId, ownerUid, nextCode, prevCode }) {
   return next;
 }
 
-// 학생 입장용 방 조회: 참여번호 매핑으로만 방을 찾는다.
-// 옛 숫자 방 번호로는 들어가지 않는다(옛 코드 방식 폐기).
+// 학생 입장용 기자실 조회: 참여번호 매핑으로만 기자실을 찾는다.
+// 옛 숫자 기자실 번호로는 들어가지 않는다(옛 코드 방식 폐기).
 async function lookupRoomByJoinCode(input) {
   const code = normalizeJoinCode(input);
   await ensureAnonymousAuth();
@@ -278,7 +278,7 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
   return pubId;
 }
 
-// 공개본 문서와 하위 기사를 모두 삭제한다(공개 중단·발행호 삭제·방 삭제 공용).
+// 공개본 문서와 하위 기사를 모두 삭제한다(공개 중단·발행호 삭제·기자실 삭제 공용).
 async function deletePublicIssueDocs(pubId) {
   if (!isPubId(pubId)) return;
   try {
@@ -307,12 +307,12 @@ async function fetchIssueApprovedArticles(code, issue, noPublished = false) {
 
 // 현재 호 발행 공통 흐름: 신문 목록·기사 탭·지면 미리보기가 함께 쓴다.
 // 검토 중 기사 경고와 확인 창을 거치고, publicIssues 공개본을 분할 생성한 뒤
-// 방 문서에 pubId를 포함한 발행 기록을 남기고 다음 호를 연다.
+// 기자실 문서에 pubId를 포함한 발행 기록을 남기고 다음 호를 연다.
 // 취소·호수 오류면 null, 성공하면 { record, data }를 돌려준다.
 async function publishIssue(room, articles, ownerUid, showToast) {
   const currentIssue = String(room.issue);
   if (!validIssueInput(currentIssue) || Number(currentIssue) >= 999) {
-    showToast('현재 호수가 올바르지 않아요. 방 목록에서 방 정보의 호수를 1~998 숫자로 고쳐 주세요.');
+    showToast('현재 호수가 올바르지 않아요. 기자실 목록에서 기자실 정보의 호수를 1~998 숫자로 고쳐 주세요.');
     return null;
   }
   const nextIssue = String(Number(currentIssue) + 1);
@@ -344,7 +344,7 @@ async function publishIssue(room, articles, ownerUid, showToast) {
     ],
     issue: nextIssue, date: todaySeoul(),
   };
-  // issue 필드 없는 옛 기사 귀속과 방 문서 발행을 한 배치로 원자적으로 쓴다.
+  // issue 필드 없는 옛 기사 귀속과 기자실 문서 발행을 한 배치로 원자적으로 쓴다.
   const legacy = (articles || []).filter((x) => x.issue == null);
   for (let i = 0; i < legacy.length; i += 400) {
     const batch = writeBatch(db);
@@ -450,10 +450,10 @@ function GoogleButton({ busy, onClick }) {
   );
 }
 
-// 내 방 목록: 구글 uid(ownerUid)로만 조회한다. 옛 방 번호 입장이나
-// 기억한 방 폴백은 없다. 선생님은 구글 로그인 내 방 목록으로만 들어간다.
-// 방 카드에서 발행 목록(현재 호 + 발행 완료 호)을 보고, 방 정보 수정과
-// 잘못 만든 방 삭제까지 할 수 있다. 참여번호는 편집실 참여 안내에서 바꾼다.
+// 내 기자실 목록: 구글 uid(ownerUid)로만 조회한다. 옛 기자실 번호 입장이나
+// 기억한 기자실 폴백은 없다. 선생님은 구글 로그인 내 기자실 목록으로만 들어간다.
+// 기자실 카드에서 발행 목록(현재 호 + 발행 완료 호)을 보고, 기자실 정보 수정과
+// 잘못 만든 기자실 삭제까지 할 수 있다. 참여번호는 편집실 참여 안내에서 바꾼다.
 function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', onRoomsLoaded }) {
   const [rooms, setRooms] = useState(null); // null=불러오는 중
   const [listError, setListError] = useState('');
@@ -481,8 +481,8 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
         setRooms([]);
         onRoomsLoaded?.(0);
         setListError(e?.code === 'permission-denied'
-          ? '내 방 목록을 불러올 수 없어요. 구글 로그인 계정을 확인하고 새로고침해 주세요.'
-          : `내 방 목록 불러오기 실패: ${e.message}`);
+          ? '내 기자실 목록을 불러올 수 없어요. 구글 로그인 계정을 확인하고 새로고침해 주세요.'
+          : `내 기자실 목록 불러오기 실패: ${e.message}`);
       });
     return () => { alive = false; };
   }, [uid, onRoomsLoaded]);
@@ -527,19 +527,19 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
       await updateDoc(doc(db, 'rooms', r.code), { ...data, teacherProof: deleteField() });
       setRooms((list) => list.map((x) => (x.code === r.code ? { ...x, ...data } : x)));
       setEditingCode(''); setEditForm(null);
-      showToast(`'${name}' 방 정보를 수정했어요.`);
+      showToast(`'${name}' 기자실 정보를 수정했어요.`);
     } catch (e) {
       showToast(e?.code === 'permission-denied'
-        ? '수정이 거부됐어요. 이 방의 주인 계정인지 확인해 주세요.'
-        : `방 정보 수정 실패: ${e.message}`);
+        ? '수정이 거부됐어요. 이 기자실의 주인 계정인지 확인해 주세요.'
+        : `기자실 정보 수정 실패: ${e.message}`);
     } finally { setBusyCode(''); }
   };
 
-  // 방 삭제: 먼저 방을 닫아 새 제출을 막고, 기사(배치) → private 문서 →
-  // 방 문서 순서로 지운다. 지우는 도중 들어온 기사가 남지 않게 기사
+  // 기자실 삭제: 먼저 기자실을 닫아 새 제출을 막고, 기사(배치) → private 문서 →
+  // 기자실 문서 순서로 지운다. 지우는 도중 들어온 기사가 남지 않게 기사
   // 서브컬렉션을 비어 있을 때까지 다시 확인하며 지운다.
-  // private 삭제가 거부돼도 방 삭제는 계속한다
-  // (읽기 차단된 고아 문서만 남고 방·기사는 지워진다).
+  // private 삭제가 거부돼도 기자실 삭제는 계속한다
+  // (읽기 차단된 고아 문서만 남고 기자실·기사는 지워진다).
   const deleteRoom = async (r) => {
     if (confirmName.trim() !== r.name) return;
     setBusyCode(r.code);
@@ -561,12 +561,12 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
       }
           for (const id of ['teacher', 'claim']) {
         try { await deleteDoc(doc(db, 'rooms', r.code, 'private', id)); }
-        catch { /* 읽기 차단된 잔재 문서는 남아도 방·기사는 지워진다 */ }
+        catch { /* 읽기 차단된 잔재 문서는 남아도 기자실·기사는 지워진다 */ }
       }
       for (const rec of publishedOf(r)) {
         if (isPubId(rec.pubId)) await deletePublicIssueDocs(rec.pubId);
       }
-      // 참여번호 매핑도 함께 지워 삭제한 방 번호를 다른 방이 쓸 수 있게 한다.
+      // 참여번호 매핑도 함께 지워 삭제한 기자실 번호를 다른 기자실이 쓸 수 있게 한다.
       if (joinCodeOf(r)) {
         try { await deleteDoc(doc(db, 'joinCodes', joinCodeDocId(joinCodeOf(r)))); }
         catch { /* 규칙 게시 전이면 매핑이 없으므로 무시 */ }
@@ -576,21 +576,21 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
       onRoomsLoaded?.(Math.max(0, (rooms?.length || 1) - 1));
       setDeletingCode(''); setConfirmName('');
       onDeleted?.(r.code);
-      showToast(`'${r.name}' 방과 기사 ${deletedArticles}건을 지웠어요.`);
+      showToast(`'${r.name}' 기자실과 기사 ${deletedArticles}건을 지웠어요.`);
     } catch (e) {
       showToast(e?.code === 'permission-denied'
-        ? '삭제가 거부됐어요. 이 방의 주인 계정인지 확인해 주세요.'
-        : `방 삭제 실패: ${e.message}`);
+        ? '삭제가 거부됐어요. 이 기자실의 주인 계정인지 확인해 주세요.'
+        : `기자실 삭제 실패: ${e.message}`);
     } finally { setBusyCode(''); }
   };
 
   return (
     <div className="my-rooms">
-      <h3>내 신문 방</h3>
-      {rooms === null && <p className="hint">내 방을 불러오는 중이에요…</p>}
+      <h3>내 기자실</h3>
+      {rooms === null && <p className="hint">내 기자실을 불러오는 중이에요…</p>}
       {listError && <p className="hint">{listError}</p>}
       {rooms !== null && !listError && rooms.length === 0 && (
-        <p className="hint">아직 만든 방이 없어요. 아래에서 새 신문 방을 만들어 주세요.</p>
+        <p className="hint">아직 만든 기자실이 없어요. 아래에서 새 기자실을 만들어 주세요.</p>
       )}
       {(rooms || []).map((r) => {
         const published = publishedOf(r);
@@ -622,19 +622,19 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
             <div className="my-room-actions">
               <button type="button" className="primary" disabled={busy}
                 onClick={() => onEnter(r.code, r)}>
-                {r.code === currentCode ? '지금 이 방 · 신문 목록으로' : currentCode ? '이 방으로 전환' : '편집실 열기'}
+                {r.code === currentCode ? '지금 이 기자실 · 신문 목록으로' : currentCode ? '이 기자실으로 전환' : '기자실 열기'}
               </button>
               <button type="button" disabled={busy}
                 onClick={() => (editingCode === r.code
                   ? (setEditingCode(''), setEditForm(null)) : startEdit(r))}>
-                {editingCode === r.code ? '수정 닫기' : '방 정보 수정'}
+                {editingCode === r.code ? '수정 닫기' : '기자실 정보 수정'}
               </button>
               <button type="button" className="danger" disabled={busy}
                 onClick={() => {
                   setEditingCode(''); setEditForm(null); setConfirmName('');
                   setDeletingCode(deletingCode === r.code ? '' : r.code);
                 }}>
-                {deletingCode === r.code ? '삭제 닫기' : '방 삭제'}
+                {deletingCode === r.code ? '삭제 닫기' : '기자실 삭제'}
               </button>
             </div>
             {editingCode === r.code && editForm && (
@@ -679,7 +679,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
             {deletingCode === r.code && (
               <div className="room-delete-form">
                 <p>
-                  <strong>'{r.name}'</strong> 방을 지우면 발행한 신문 {published.length}호와
+                  <strong>'{r.name}'</strong> 기자실을 지우면 발행한 신문 {published.length}호와
                   모든 기사가 함께 사라지고 되돌릴 수 없어요.
                 </p>
                 <label>확인하려면 신문 이름을 그대로 입력해 주세요
@@ -689,7 +689,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
                 <div className="my-room-actions">
                   <button type="button" className="danger" disabled={busy || confirmName.trim() !== r.name}
                     onClick={() => deleteRoom(r)}>
-                    {busy ? '지우는 중…' : '방과 기사 모두 삭제'}
+                    {busy ? '지우는 중…' : '기자실과 기사 모두 삭제'}
                   </button>
                   <button type="button" disabled={busy}
                     onClick={() => { setDeletingCode(''); setConfirmName(''); }}>취소</button>
@@ -712,19 +712,19 @@ export default function App() {
   const joinParamCode = paramCode(urlParam('code'));
   const [view, setView] = useState(hasViewParam ? 'public' : 'home');
   const [room, setRoom] = useState(null); // {code, name, issue, date, size, students, status}
-  // 학생 이름·방 정보는 저장소에서 복원하지 않는다. 방문할 때마다
+  // 학생 이름·기자실 정보는 저장소에서 복원하지 않는다. 방문할 때마다
   // 참여번호와 이름을 입력해 명단과 일치해야 기사 쓰기로 들어간다.
   const [studentName, setStudentName] = useState('');
   const [authUser, setAuthUser] = useState(null);
   const [toast, setToast] = useState('');
-  // 방 목록에서 발행한 호를 눌러 들어오면 그 호 지면을 바로 연다.
+  // 기자실 목록에서 발행한 호를 눌러 들어오면 그 호 지면을 바로 연다.
   const [teacherIntent, setTeacherIntent] = useState(null); // {code, archiveIssue, nonce}
   // 교사 승인 전 미리보기로 들어오면 검토 중 기사 포함 상태로 지면을 연다.
   const [previewIntent, setPreviewIntent] = useState(null); // {includePending, nonce}
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
 
   // 로그인 상태를 구독한다. 학부모 공개 화면에서는 로그인 없이 열람한다.
-  // 선생님이 로그아웃하면 방·기자 이름을 비운다(같은 탭에서 코드 없이 들어가지 않게).
+  // 선생님이 로그아웃하면 기자실·기자 이름을 비운다(같은 탭에서 코드 없이 들어가지 않게).
   const wasTeacherRef = useRef(false);
   useEffect(() => watchAuth((user) => {
     const teacher = Boolean(user && !user.isAnonymous);
@@ -746,7 +746,7 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToast(''), 3500);
   };
 
-  // 옛 버전이 저장한 방 코드·학생 이름은 지운다. 새로고침/재방문 시
+  // 옛 버전이 저장한 기자실 코드·학생 이름은 지운다. 새로고침/재방문 시
   // 참여번호 입력 없이 기사 쓰기·지면 보기로 들어가지 않게 하기 위해서다.
   // 초안(cn-draft-*)은 그대로 두어 참여번호·이름을 다시 넣으면 이어 쓸 수 있다.
   useEffect(() => {
@@ -754,7 +754,7 @@ export default function App() {
     session.set('student', '');
   }, []);
 
-  // 방 문서를 구독해 발행(호수 변경)·명단 변경이 열려 있는 화면에도 반영되게 한다.
+  // 기자실 문서를 구독해 발행(호수 변경)·명단 변경이 열려 있는 화면에도 반영되게 한다.
   // rules에서 rooms get이 signedIn()이므로 인증 완료 후 구독을 시작한다.
   const roomCode = room?.code;
   useEffect(() => {
@@ -773,7 +773,7 @@ export default function App() {
   }, [hasViewParam, roomCode]);
 
   const enterRoom = (code, data, intent) => {
-    // 방 코드·학생 이름은 메모리에만 둔다(저장하면 다음 방문 때
+    // 기자실 코드·학생 이름은 메모리에만 둔다(저장하면 다음 방문 때
     // 코드 없이 들어간다). 같은 탭에서 메뉴를 옮기는 동안만 유지된다.
     setStudentName('');
     setRoom({ code, ...data });
@@ -782,7 +782,7 @@ export default function App() {
       : null);
   };
 
-  // 목록에서 방을 지우면 열려 있던 방 상태도 비운다.
+  // 목록에서 기자실을 지우면 열려 있던 기자실 상태도 비운다.
   const handleRoomDeleted = (code) => {
     if (room?.code === code) { setRoom(null); setStudentName(''); }
     setTeacherIntent((t) => (t?.code === code ? null : t));
@@ -839,7 +839,7 @@ export default function App() {
               <button className={view === 'teacher' ? 'on' : ''} onClick={() => setView('teacher')}>선생님 편집</button>
               <button className={view === 'preview' ? 'on' : ''}
                 onClick={() => (room ? setView('preview')
-                  : showToast('방을 먼저 열어 주세요. 선생님 편집에서 내 방을 골라 편집실을 열면 지면을 볼 수 있어요.'))}>지면 보기</button>
+                  : showToast('기자실을 먼저 열어 주세요. 선생님 편집에서 내 기자실을 골라 편집실을 열면 지면을 볼 수 있어요.'))}>지면 보기</button>
             </>
           )}
         </nav>
@@ -911,8 +911,8 @@ export default function App() {
   );
 }
 
-/* ---------------- 새 신문 방 만들기 (선생님) ---------------- */
-// 시작 화면과 편집실 열기 화면(방이 없을 때·방 삭제 후)에서 함께 쓴다.
+/* ---------------- 새 기자실 만들기 (선생님) ---------------- */
+// 시작 화면과 기자실 열기 화면(기자실이 없을 때·기자실 삭제 후)에서 함께 쓴다.
 function CreateRoomForm({ authUser, showToast, onRoomReady }) {
   const [form, setForm] = useState({
     name: '우리반 신문', issue: '1', date: todaySeoul(), size: 'A3', joinCode: '',
@@ -923,7 +923,7 @@ function CreateRoomForm({ authUser, showToast, onRoomReady }) {
 
   const createRoom = async () => {
     if (!isTeacherAccount) {
-      showToast('방 만들기는 선생님 구글 로그인 후에만 할 수 있어요.');
+      showToast('기자실 만들기는 선생님 구글 로그인 후에만 할 수 있어요.');
       return;
     }
     if (!form.name.trim()) {
@@ -944,8 +944,8 @@ function CreateRoomForm({ authUser, showToast, onRoomReady }) {
     }
     setBusy(true);
     try {
-      // 참여번호 중복이면 방을 만들기 전에 알려 준다. 규칙 게시 전에는
-      // 매핑 조회가 막혀 있어 확인을 건너뛰고, 방을 만든 뒤 설정 단계에서
+      // 참여번호 중복이면 기자실을 만들기 전에 알려 준다. 규칙 게시 전에는
+      // 매핑 조회가 막혀 있어 확인을 건너뛰고, 기자실을 만든 뒤 설정 단계에서
       // 다시 안내한다.
       try {
         const dup = await getDoc(doc(db, 'joinCodes', joinCodeDocId(form.joinCode)));
@@ -966,7 +966,7 @@ function CreateRoomForm({ authUser, showToast, onRoomReady }) {
           ownerUid: authUser.uid,
         };
         await setDoc(roomRef, data);
-        // 참여번호 매핑 등록. 실패해도 방은 만들어진 상태로 편집실에 들어가고,
+        // 참여번호 매핑 등록. 실패해도 기자실은 만들어진 상태로 편집실에 들어가고,
         // 참여 안내 메뉴에서 다시 설정할 수 있게 안내한다.
         try {
           await setRoomJoinCode({
@@ -985,14 +985,14 @@ function CreateRoomForm({ authUser, showToast, onRoomReady }) {
       showToast('기자실 만들기에 실패했어요. 다시 시도해 주세요.');
     } catch (e) {
       showToast(e?.code === 'permission-denied'
-        ? '방 만들기가 거부됐어요. 구글 로그인 상태를 확인해 주세요.'
-        : `방 만들기 실패: ${e.message}`);
+        ? '기자실 만들기가 거부됐어요. 구글 로그인 상태를 확인해 주세요.'
+        : `기자실 만들기 실패: ${e.message}`);
     } finally { setBusy(false); }
   };
 
   return (
     <div className="create-room-form">
-      <h3>새 신문 방 만들기</h3>
+      <h3>새 기자실 만들기</h3>
       <label>신문 이름<input value={form.name} maxLength={40} onChange={set('name')} /></label>
       <div className="row">
         <label>호수<input value={form.issue} inputMode="numeric"
@@ -1024,7 +1024,7 @@ function CreateRoomForm({ authUser, showToast, onRoomReady }) {
 /* ---------------- 시작 화면 ---------------- */
 function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, onOpenTeacher }) {
   // 참여번호는 항상 빈칸으로 시작한다. 단, 참여 링크(?code=)로 열었을 때만
-  // 입력칸에 채워 두고, 이름까지 입력해야 입장한다. 새로고침해도 방·이름은
+  // 입력칸에 채워 두고, 이름까지 입력해야 입장한다. 새로고침해도 기자실·이름은
   // 복원되지 않으므로 다시 입력해야 한다(초안은 입장 후 복원).
   const [joinCode, setJoinCode] = useState(initialCode || '');
   const [joinName, setJoinName] = useState('');
@@ -1047,8 +1047,8 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
     finally { setBusy(false); }
   };
 
-  // 학생 입장: 참여번호로 방을 찾고, 입력한 이름이 선생님 명단과
-  // 일치할 때만 입장한다. 명단 목록이나 방 목록은 학생에게 보여 주지 않는다.
+  // 학생 입장: 참여번호로 기자실을 찾고, 입력한 이름이 선생님 명단과
+  // 일치할 때만 입장한다. 명단 목록이나 기자실 목록은 학생에게 보여 주지 않는다.
   const enterStudent = async () => {
     const code = normalizeJoinCode(joinCode);
     const name = joinName.trim().replace(/\s+/g, ' ');
@@ -1096,10 +1096,10 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
       <main className="grid2 home-roles">
       <section className="card role-teacher">
         <p className="role-tag">선생님용</p>
-        <h2>편집실 열기</h2>
+        <h2>기자실 열기</h2>
         {!isTeacherAccount ? (
           <>
-            <p className="hint">선생님은 구글 계정으로 로그인해요. 어느 기기에서든 로그인하면 내 신문 방이 바로 열리고, 비밀번호는 필요 없어요.</p>
+            <p className="hint">선생님은 구글 계정으로 로그인해요. 어느 기기에서든 로그인하면 내 기자실이 바로 열리고, 비밀번호는 필요 없어요.</p>
             <GoogleButton busy={busy} onClick={googleLogin} />
           </>
         ) : (
@@ -1109,9 +1109,9 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
               <button type="button" disabled={busy} onClick={googleLogout}>로그아웃</button>
             </div>
             <button className="primary big" disabled={busy} onClick={onOpenTeacher}>
-              편집실 열기
+              기자실 열기
             </button>
-            <p className="hint">만든 방 목록·전환·수정·삭제는 편집실 왼쪽 "내 방" 메뉴에 있어요.</p>
+            <p className="hint">만든 기자실 목록·전환·수정·삭제는 편집실 왼쪽 "내 기자실" 메뉴에 있어요.</p>
             <CreateRoomForm authUser={authUser} showToast={showToast} onRoomReady={onRoomReady} />
           </>
         )}
@@ -1286,12 +1286,12 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
     setBusy(true);
     try {
       const submitUid = await ensureAnonymousAuth();
-      // 제출 직전에 방을 다시 읽어, 발행으로 호수가 바뀌었으면 새 호수로 제출한다.
+      // 제출 직전에 기자실을 다시 읽어, 발행으로 호수가 바뀌었으면 새 호수로 제출한다.
       const snap = await getDoc(doc(db, 'rooms', room.code));
-      if (!snap.exists()) throw new Error('방을 찾을 수 없어요. 선생님께 참여번호를 다시 확인해 주세요.');
+      if (!snap.exists()) throw new Error('기자실을 찾을 수 없어요. 선생님께 참여번호를 다시 확인해 주세요.');
       const fresh = snap.data();
       if (fresh.status === 'closed') {
-        throw new Error('이 방은 닫혔어요. 선생님께 새 참여번호를 받아 주세요.');
+        throw new Error('이 기자실은 닫혔어요. 선생님께 새 참여번호를 받아 주세요.');
       }
       if (fresh.acceptingArticles === false) {
         onRoomChange?.(fresh);
@@ -1299,7 +1299,7 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
       }
       const freshIssue = String(fresh.issue ?? room.issue);
       if (!validIssueInput(freshIssue)) {
-        throw new Error('방 호수가 올바르지 않아요. 선생님께 알려 주세요.');
+        throw new Error('기자실 호수가 올바르지 않아요. 선생님께 알려 주세요.');
       }
       if (freshIssue !== String(room.issue)) {
         onRoomChange?.(fresh);
@@ -1765,7 +1765,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [archiveArticles, setArchiveArticles] = useState({}); // 호수 -> 승인 기사 배열
   const [archiveLoading, setArchiveLoading] = useState(false);
   const [archiveCounts, setArchiveCounts] = useState({}); // 호수 -> 승인 기사 수
-  const [roomCount, setRoomCount] = useState(null); // 내 방 개수(불러온 뒤)
+  const [roomCount, setRoomCount] = useState(null); // 내 기자실 개수(불러온 뒤)
   const [showCreate, setShowCreate] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all'); // all|pending|approved|rejected
   const [tab, setTab] = useState('papers'); // papers|articles|settings|invite|roster|ai|rooms
@@ -1776,7 +1776,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [qrUrl, setQrUrl] = useState('');
   const [lastPublished, setLastPublished] = useState(null); // {issue, date} 방금 발행한 호
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
-  // 구글 계정이 이 방의 주인일 때만 편집 화면을 연다.
+  // 구글 계정이 이 기자실의 주인일 때만 편집 화면을 연다.
   const loggedIn = Boolean(room && isTeacherAccount && room.ownerUid === authUser.uid);
 
   const currentIssue = room ? String(room.issue) : null;
@@ -1927,9 +1927,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   };
 
   if (!loggedIn) {
-    // 구글 로그인한 선생님은 방이 열려 있지 않아도(방 삭제 후·처음 진입)
+    // 구글 로그인한 선생님은 기자실이 열려 있지 않아도(기자실 삭제 후·처음 진입)
     // 편집실 메뉴가 통째로 사라지지 않게 사이드메뉴를 그대로 보여 준다.
-    // 방을 골라 열면 나머지 메뉴가 활성화된다.
+    // 기자실을 골라 열면 나머지 메뉴가 활성화된다.
     if (isTeacherAccount) {
       return (
         <div className="teacher-shell">
@@ -1937,14 +1937,14 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             <nav className="side-menu" aria-label="편집실 메뉴">
               {[['papers', '신문 목록'], ['articles', '기사 검토'], ['roster', '명단'],
                 ['invite', '참여 안내'], ['settings', '신문 설정'], ['ai', 'AI 설정'],
-                ['rooms', '내 방']].map(([key, label]) => (
+                ['rooms', '내 기자실']].map(([key, label]) => (
                 <button key={key} type="button"
                   aria-current={key === 'rooms' ? 'page' : undefined}
                   className={key === 'rooms' ? 'on' : ''}
-                  title={key === 'rooms' ? undefined : '방을 먼저 열어 주세요'}
+                  title={key === 'rooms' ? undefined : '기자실을 먼저 열어 주세요'}
                   onClick={() => {
                     if (key !== 'rooms') {
-                      showToast('방을 먼저 열어 주세요. 아래 내 방 목록에서 편집실 열기를 누르거나 새 방을 만들어 주세요.');
+                      showToast('기자실을 먼저 열어 주세요. 아래 내 기자실 목록에서 기자실 열기를 누르거나 새 기자실을 만들어 주세요.');
                     }
                     document.getElementById('teacher-rooms-card')
                       ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1967,13 +1967,13 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           <div className="teacher-content">
             <main className="card rooms-card" id="teacher-rooms-card">
               <p className="role-tag">선생님용</p>
-              <h2>편집실 열기</h2>
+              <h2>기자실 열기</h2>
               <div className="account-row">
                 <span>{authUser.displayName || '선생님'} · {authUser.email}</span>
                 <button type="button" disabled={busy} onClick={googleLogout}>로그아웃</button>
               </div>
               <p className="hint">
-                방을 골라 편집실을 열면 왼쪽 메뉴의 신문 목록·기사 검토·명단·참여 안내를 쓸 수 있어요.
+                기자실을 골라 편집실을 열면 왼쪽 메뉴의 신문 목록·기사 검토·명단·참여 안내를 쓸 수 있어요.
               </p>
               <MyRooms authUser={authUser} showToast={showToast} onEnter={onLogin}
                 onDeleted={onRoomDeleted} onRoomsLoaded={setRoomCount} />
@@ -1981,7 +1981,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                 <CreateRoomForm authUser={authUser} showToast={showToast} onRoomReady={onLogin} />
               ) : (
                 <button type="button" className="primary"
-                  onClick={() => setShowCreate(true)}>새 신문 방 만들기</button>
+                  onClick={() => setShowCreate(true)}>새 기자실 만들기</button>
               ))}
             </main>
           </div>
@@ -1991,8 +1991,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     return (
       <main className="card narrow teacher-login">
         <p className="role-tag">선생님용</p>
-        <h2>편집실 열기</h2>
-        <p className="hint login-hint">선생님은 구글 계정으로 로그인해요. 어느 기기에서든 로그인하면 내 신문 방이 바로 열려요.</p>
+        <h2>기자실 열기</h2>
+        <p className="hint login-hint">선생님은 구글 계정으로 로그인해요. 어느 기기에서든 로그인하면 내 기자실이 바로 열려요.</p>
         <GoogleButton busy={busy} onClick={googleLogin} />
       </main>
     );
@@ -2041,7 +2041,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     setTab('articles');
   };
   const approvedCountOf = (issue) => archiveCounts[String(issue)] ?? '…';
-  // 내 방 메뉴에서 방 전환: 현재 방 상태를 새 방으로 바꾸고 편집 상태를 비운다.
+  // 내 기자실 메뉴에서 기자실 전환: 현재 기자실 상태를 새 기자실으로 바꾸고 편집 상태를 비운다.
   // 발행한 호 칩으로 들어오면 그 호 지면을 바로 연다.
   const switchRoom = (code, data, intent) => {
     setEditing(null); setPolish(null); setEditIssue(null);
@@ -2049,7 +2049,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     setArchive(intent?.archiveIssue ? String(intent.archiveIssue) : null);
     setTab('papers');
     onLogin(code, data, intent);
-    if (code !== room.code) showToast(`'${data.name}' 방으로 전환했어요.`);
+    if (code !== room.code) showToast(`'${data.name}' 기자실로 전환했어요.`);
   };
 
   const setStatus = async (a, status, rejectReason = '') => {
@@ -2388,7 +2388,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   // ---- 신문 설정 · 참여 안내 ----
   const roomSettings = settingsOf(room);
   // 지난호 편집 중 설정 정책: 신문 설정 화면은 그 호의 발행 스냅샷을 고친다.
-  // 지금 만드는 호의 방 설정은 바뀌지 않는다. 현재 호에서는 방 설정을 고치고,
+  // 지금 만드는 호의 기자실 설정은 바뀌지 않는다. 현재 호에서는 기자실 설정을 고치고,
   // 발행할 때 그 설정이 스냅샷으로 저장된다. 이미 발행한 호는 각자 스냅샷을
   // 유지하므로 현재 설정을 바꿔도 지난호·학부모 링크 모습이 바뀌지 않는다.
   const pastRecord = isPastEdit
@@ -2423,7 +2423,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     if (!validIssueInput(f.issue)) { showToast('호수는 1~999 숫자로 입력해 주세요.'); return; }
     if (!f.date) { showToast('발행일을 골라 주세요.'); return; }
     if (isPastEdit && pastRecord) {
-      // 지난호 스냅샷만 고친다. 현재 호 방 설정·기사 접수 상태는 그대로다.
+      // 지난호 스냅샷만 고친다. 현재 호 기자실 설정·기사 접수 상태는 그대로다.
       const name = (f.name || '').trim().slice(0, 40);
       if (!name) { showToast('신문 이름을 입력해 주세요.'); return; }
       const nextPublished = publishedIssues.map((r) => (String(r.issue) === visibleIssue
@@ -2442,7 +2442,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         showToast(`제${visibleIssue}호 설정을 저장했어요. 이 호 지면과 학부모 링크에만 반영돼요.`);
       } catch (e) {
         showToast(e?.code === 'permission-denied'
-          ? '설정 저장이 거부됐어요. 이 방의 주인 계정인지 확인해 주세요.'
+          ? '설정 저장이 거부됐어요. 이 기자실의 주인 계정인지 확인해 주세요.'
           : `설정 저장 실패: ${e.message}`);
       } finally { setBusy(false); }
       return;
@@ -2479,7 +2479,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       showToast('신문 설정을 저장했어요.');
     } catch (e) {
       showToast(e?.code === 'permission-denied'
-        ? '설정 저장이 거부됐어요. 이 방의 주인 계정인지 확인해 주세요.'
+        ? '설정 저장이 거부됐어요. 이 기자실의 주인 계정인지 확인해 주세요.'
         : `설정 저장 실패: ${e.message}`);
     } finally { setBusy(false); }
   };
@@ -2560,7 +2560,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           {[['papers', '신문 목록'],
             ['articles', `기사 검토${(currentCounts?.pending ?? counts.pending) > 0 ? ` (검토 중 ${currentCounts?.pending ?? counts.pending})` : ''}`],
             ['roster', '명단'], ['invite', '참여 안내'], ['settings', '신문 설정'],
-            ['ai', 'AI 설정'], ['rooms', '내 방']].map(([key, label]) => (
+            ['ai', 'AI 설정'], ['rooms', '내 기자실']].map(([key, label]) => (
             <button key={key} type="button" aria-current={tab === key ? 'page' : undefined}
               className={tab === key ? 'on' : ''}
               onClick={() => (key === 'settings' ? openSettings() : setTab(key))}>
@@ -2921,7 +2921,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           </label>
           <p className="hint">키는 이 브라우저에만 저장돼요. 코드나 서버에 올라가지 않아요.</p>
         </section><section className="card side-card room-info">
-          <h3>방 정보</h3>
+          <h3>기자실 정보</h3>
           <p>{room.name} 제{room.issue}호 · {room.date} · {sizeOf(room.size)}</p>
           <p className="hint">학생 참여번호는 참여 안내 메뉴에서 확인하고 바꿀 수 있어요.</p>
           <button disabled={busy} onClick={googleLogout}>구글 계정 로그아웃</button>
@@ -3106,9 +3106,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       )}
       {tab === 'rooms' && (
         <main className="card rooms-card">
-          <h2>내 방</h2>
+          <h2>내 기자실</h2>
           <p className="hint">
-            방을 골라 전환하거나, 방 정보를 고치거나, 잘못 만든 방을 지울 수 있어요.
+            기자실을 골라 전환하거나, 기자실 정보를 고치거나, 잘못 만든 기자실을 지울 수 있어요.
           </p>
           <MyRooms authUser={authUser} showToast={showToast} currentCode={room.code}
             onEnter={switchRoom} onDeleted={onRoomDeleted} />
@@ -3117,7 +3117,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               onRoomReady={(code, data) => { setShowCreate(false); switchRoom(code, data); }} />
           ) : (
             <button type="button" className="primary"
-              onClick={() => setShowCreate(true)}>새 신문 방 만들기</button>
+              onClick={() => setShowCreate(true)}>새 기자실 만들기</button>
           )}
         </main>
       )}
@@ -3184,7 +3184,7 @@ function JoinCodeSettings({ room, authUser, busy, setBusy, showToast, onRoomChan
 function Preview({ room, authUser, showToast, onRoomChange, initialIncludePending = false }) {
   const [articles, setArticles] = useState(null); // null=불러오는 중
   const [size, setSize] = useState(sizeOf(room.size));
-  // 승인 전 미리보기는 방 주인(선생님 구글 계정)만 켤 수 있다.
+  // 승인 전 미리보기는 기자실 주인(선생님 구글 계정)만 켤 수 있다.
   // 학생이 지면 보기로 들어오면 승인 기사만 보인다.
   const isOwner = Boolean(authUser && !authUser.isAnonymous
     && room.ownerUid && room.ownerUid === authUser.uid);
@@ -3377,13 +3377,13 @@ function PublicView({ pubId = '' }) {
 
 /* 신문 한 호 지면. 현재 호 미리보기·지난 신문 보기·학생용 보기가 함께 쓴다.
    기사가 한 면을 넘으면 자동으로 2면, 3면으로 나뉜다.
-   지면 스타일·컬러/흑백·언어·발행 정보는 방 설정(settingsOf)을 따른다. */
+   지면 스타일·컬러/흑백·언어·발행 정보는 기자실 설정(settingsOf)을 따른다. */
 const TYPE_EN = { '학급 소식': 'Class News', '인터뷰': 'Interview', '자유 기사': 'Feature' };
 function Sheet({
   room, issue, date, size: sizeProp, articles,
   markPending = false, snapshot = null,
 }) {
-  // 발행 스냅샷이 있으면 그 호 설정으로, 없으면(현재 호·옛 호) 방 설정으로 그린다.
+  // 발행 스냅샷이 있으면 그 호 설정으로, 없으면(현재 호·옛 호) 기자실 설정으로 그린다.
   const snap = snapshot ? snapshotOf(snapshot) : {};
   const effRoom = { ...room, ...snap };
   const paperName = snap.name || room.name;
