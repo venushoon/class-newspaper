@@ -1554,7 +1554,7 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
       </div>
       <aside className="write-preview" aria-label="기사 미리보기">
         <details className="preview-details" open={typeof window === 'undefined' || window.innerWidth > 760}>
-          <summary>신문에 실릴 모습 미리보기</summary>
+          <summary>미리보기</summary>
           <div className={`sheet a4 style-${settingsOf(room).sheetStyle} ${settingsOf(room).colorMode} preview-sheet`}>
             <article className="lead-article preview-article">
               <span className="kicker">{type}</span>

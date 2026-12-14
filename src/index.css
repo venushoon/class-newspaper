@@ -1883,3 +1883,21 @@ main:not(.card) > .hint { color: rgba(255, 253, 240, .85); }
   .step-btn { font-size: 13.5px; padding-right: 12px; }
   .student-chip { order: 3; }
 }
+
+/* 기사 쓰기: 왼쪽 단계 카드 높이를 오른쪽 미리보기와 맞춤 (2026-12-14)
+   단계마다 카드 높이가 들쭉날쭉하지 않게 최소 높이를 주고,
+   이전/다음 버튼은 카드 아래 고정 위치에 둔다.
+   미리보기 제목 문구는 데스크톱에서 숨겨 두 열 위쪽을 맞추고,
+   모바일 접이식 토글('미리보기')로만 남긴다. */
+.write-form { display: flex; flex-direction: column; }
+.write-form .step-card { flex: 1 1 auto; margin-bottom: 14px; }
+@media (min-width: 981px) {
+  .write-form .step-card {
+    min-height: clamp(540px, calc(100vh - 300px), 700px);
+  }
+  .preview-details summary { display: none; }
+}
+@media (max-width: 980px) {
+  /* 모바일은 한 열이라 빈 공간이 과하지 않게 최소 높이 없음 */
+  .write-form .step-card { min-height: 0; }
+}
