@@ -713,7 +713,17 @@ export default function App() {
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
 
   // 로그인 상태를 구독한다. 학부모 공개 화면에서는 로그인 없이 열람한다.
-  useEffect(() => watchAuth(setAuthUser), []);
+  // 선생님이 로그아웃하면 방·기자 이름을 비운다(같은 탭에서 코드 없이 들어가지 않게).
+  const wasTeacherRef = useRef(false);
+  useEffect(() => watchAuth((user) => {
+    const teacher = Boolean(user && !user.isAnonymous);
+    if (wasTeacherRef.current && !teacher) {
+      setRoom(null); setStudentName(''); setView('home');
+      session.set('code', ''); session.set('student', '');
+    }
+    wasTeacherRef.current = teacher;
+    setAuthUser(user);
+  }), []);
   useEffect(() => {
     if (!hasViewParam) ensureAnonymousAuth();
   }, [hasViewParam]);
@@ -761,6 +771,8 @@ export default function App() {
 
   const enterRoom = (code, data, intent) => {
     session.set('code', code);
+    // 앞서 입장한 학생 이름은 지운다. 학생 입장은 이 뒤에 이름을 다시 넣는다.
+    setStudentName(''); session.set('student', '');
     setRoom({ code, ...data });
     setTeacherIntent(intent?.archiveIssue
       ? { code, archiveIssue: intent.archiveIssue, nonce: Date.now() }
