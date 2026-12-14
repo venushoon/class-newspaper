@@ -99,7 +99,7 @@ function loadPaperListPrefs() {
 
 
 export default function PaperList({
-  room, roomSettings, currentIssue, publishedIssues, issueThumbs,
+  room, roomSettings, currentIssue, publishedIssues, publicViews = {}, issueThumbs,
   currentCounts, approvedCountOf, isPastEdit, visibleIssue, busy,
   showToast, openIssueEdit, goPreview,
   deletePublishedIssue, setArchive, includeCurrent, setIncludeCurrent,
@@ -236,7 +236,7 @@ export default function PaperList({
                     ? currentCounts
                       ? ` · 기사 ${currentCounts.total}건 (승인 ${currentCounts.approved} · 검토 중 ${currentCounts.pending})`
                       : ' · 기사 수 세는 중…'
-                    : ` · 승인 기사 ${approvedCountOf(card.issue)}건 · 조회수 ${Number(card.views) || 0}회`}
+                    : ` · 승인 기사 ${approvedCountOf(card.issue)}건 · 조회수 ${publicViews[card.pubId] ?? Number(card.views) ?? 0}회`}
                 </p>
                 <div className="row wrap paper-card-actions"
                   onClick={(e) => e.stopPropagation()}>
@@ -286,7 +286,7 @@ export default function PaperList({
                               <span className="row wrap parent-qr-row">
                                 <ParentQrImage link={parentLink(card.pubId)}
                                   label={`제${card.issue}호 학부모용 링크`} />
-                                <span className="hint">학부모 링크 QR · 조회수 {Number(card.views) || 0}회</span>
+                                <span className="hint">학부모 링크 QR · 조회수 {publicViews[card.pubId] ?? Number(card.views) ?? 0}회</span>
                               </span>
                             </>
                           ) : isPubId(card.pubId) && card.publicHidden ? (

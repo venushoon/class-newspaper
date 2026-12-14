@@ -17,25 +17,41 @@ export function todaySeoul() {
   }).format(new Date());
 }
 
-// 사진을 긴 변 1200px JPEG로 압축해 dataURL(base64)로 돌려준다.
+// 사진을 긴 변 1200px로 압축해 dataURL(base64)로 돌려준다.
 // Firestore 문서 1MB 제한을 넘지 않게, 크면 품질을 단계적으로 낮춘다.
-export async function compressPhoto(file, maxSide = 1200, maxChars = 700000) {
+// JPEG는 투명 배경을 검게 만들므로 그리기 전에 흰색을 채운다.
+// 로고처럼 투명 배경을 살려야 하면 { png: true }로 PNG를 유지한다.
+export async function compressPhoto(file, maxSide = 1200, maxChars = 700000, opts = {}) {
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
-  const w = Math.round(bitmap.width * scale);
-  const h = Math.round(bitmap.height * scale);
+  let w = Math.round(bitmap.width * scale);
+  let h = Math.round(bitmap.height * scale);
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h);
+  const draw = () => {
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!opts.png) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h); }
+    ctx.drawImage(bitmap, 0, 0, w, h);
+  };
+  draw();
+  if (opts.png) {
+    // PNG는 품질 조절이 없어 크기를 줄여 가며 한도에 맞춘다.
+    let url = canvas.toDataURL('image/png');
+    while (url.length > maxChars && w > 80) {
+      w = Math.round(w * 0.75); h = Math.round(h * 0.75);
+      draw();
+      url = canvas.toDataURL('image/png');
+    }
+    return url;
+  }
   for (const q of [0.82, 0.7, 0.58, 0.45, 0.35]) {
     const url = canvas.toDataURL('image/jpeg', q);
     if (url.length <= maxChars) return url;
   }
   // 그래도 크면 한 번 더 줄인다
-  canvas.width = Math.round(w / 2);
-  canvas.height = Math.round(h / 2);
-  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  w = Math.round(w / 2); h = Math.round(h / 2);
+  draw();
   return canvas.toDataURL('image/jpeg', 0.6);
 }
 
@@ -331,7 +347,13 @@ export function layoutOf(src) {
     columns: entry.columns,
   }));
   const sideFor = (pageIdx) => pages[Math.min(Math.max(0, pageIdx), pages.length - 1)];
-  return { pages, sideFor, first: pages[0], rest: pages[1] || pages[0], elements: elementsOf(src) };
+  return {
+    pages, sideFor, first: pages[0], rest: pages[1] || pages[0],
+    elements: elementsOf(src),
+    // 편집장의 말은 마지막 면 아래에 실리므로 쪽 나눔 비용에 넣는다.
+    editorNote: typeof src?.editorNote === 'string' ? src.editorNote.slice(0, 1000) : '',
+    hasEditorSign: Boolean(src?.publisher || src?.editorName),
+  };
 }
 const DENSITY_FACTOR = { roomy: 1.15, normal: 1, compact: 0.87 };
 // 밀도만큼 글자·줄 간격·여백이 커지거나 작아지는 것으로 높이 추정을 바꾼다.
@@ -444,10 +466,21 @@ export function paginateArticles(articles, size, layout = null) {
         ...rest.filter((a) => !isShort(a)).map((a) => itemOf(a, 'general')),
         ...rest.filter(isShort).map((a) => itemOf(a, 'short')),
       ];
+  // 지면 요소 높이 추정: 일정 표는 줄 수만큼, 알림·날씨·한마디는
+  // 제목+본문 줄 수만큼 차지한다(예전 고정 118px은 긴 일정 표를 과소평가했다).
+  const elementHeight = (e) => {
+    if (e.type === 'divider') return 34;
+    if (e.type === 'schedule') {
+      const rows = String(e.body || '').split(/\n+/).filter(Boolean).length;
+      return 44 + Math.max(1, rows) * 32 + 18;
+    }
+    return 40 + linesOf(e.body, 42) * 25 + 20;
+  };
   const budget = (pageIdx) => Math.max(240, (spec.pageH
     - (pageIdx === 0 ? spec.masthead : spec.smallHeader) - spec.footer) * 0.94
     - (lay.elements || []).filter((e) => e.page === pageIdx)
-      .reduce((sum, e) => sum + (e.type === 'divider' ? 34 : 118), 0));
+      .reduce((sum, e) => sum + elementHeight(e), 0)
+    - ((lay.elements || []).some((e) => e.page === pageIdx) ? 18 : 0));
   const stripHead = (pageIdx) => 44 * DENSITY_FACTOR[lay.sideFor(pageIdx).density];
   const pages = [];
   let page = { lead: null, general: [], shorts: [], album: [] };
@@ -479,7 +512,21 @@ export function paginateArticles(articles, size, layout = null) {
     else { if (page.shorts.length === 0) used += stripCost; page.shorts.push(item.a); }
     used += cost;
   }
-  if (hasContentOf(page) || pages.length === 0) {
+  // 편집장의 말은 마지막 면 아래에 실린다. 지금 면에 안 들어가면
+  // 새 면으로 넘겨, 인쇄 때 마지막 면이 넘쳐 한 장이 더 나오지 않게 한다.
+  if (lay.editorNote) {
+    const noteSpec = specForPage(pages.length);
+    const noteH = 48
+      + linesOf(lay.editorNote, Math.max(16, Math.round(noteSpec.leadCpl * 0.82)))
+        * noteSpec.lh
+      + (lay.hasEditorSign ? 30 : 0) + 24;
+    if (hasContentOf(page) && used + noteH > budget(pages.length)) {
+      pushPage();
+      page.editorNoteOnly = true; // 기사 없이 편집장의 말만 있는 마지막 면
+    }
+    used += noteH;
+  }
+  if (hasContentOf(page) || page.editorNoteOnly || pages.length === 0) {
     page.used = used;
     page.budget = budget(pages.length);
     pages.push(page);

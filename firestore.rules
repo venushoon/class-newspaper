@@ -29,7 +29,9 @@ rules_version = '2';
 //   있다. 승인 기사만 공개다. 학생 "내 기사 상태"는 uid 조건 쿼리로 본인
 //   기사만 조회한다. 반려 사유(rejectReason)는 주인만 쓰고 본인이 읽는다.
 // - 발행 스냅샷(그 호의 이름·발행처·발행인·편집장의 말·스타일·컬러·언어·
-//   크기)은 publishedIssues 기록 안에 함께 저장되며 주인만 수정할 수 있다.
+//   크기·로고·요소)은 rooms/{code}/issueSnapshots/{호수} 문서에 저장하고,
+//   publishedIssues 기록에는 가벼운 값만 남긴다(기자실 문서 1MiB 한도 보호).
+//   스냅샷 문서는 주인만 읽고 쓸 수 있다.
 // - 학생 제출은 허용 필드만, 길이 제한 안에서, 방의 현재 호수와 같은
 //   호수로만, 방이 열려 있고 기사 접수가 마감되지 않았을 때만 허용한다.
 //   접수 마감은 acceptingArticles=false로 표시하며, 방 삭제 때 쓰는
@@ -221,6 +223,81 @@ service cloud.firestore {
         && d.order <= request.time.toMillis() + 60000
         && d.createdAt == request.time;
     }
+    // 학생 재제출 검증: 문서 전체가 아니라 "변경된 키"만 본다.
+    // 선생님이 편집·속성·실행취소로 남긴 디자인 필드가 문서에 있어도
+    // 재제출이 막히지 않게 하고, 그 필드들은 지우는 것만 허용한다.
+    function validResubmission(code, before, after) {
+      return after.diff(before).affectedKeys().hasOnly([
+          'type', 'title', 'subtitle', 'body', 'useQuote', 'quote',
+          'photo', 'photoCaption', 'author', 'status', 'issue', 'order',
+          'createdAt', 'uid', 'rejectReason', 'photoSize', 'photoPos',
+          'titleScale', 'articleSpan', 'photoCropX', 'photoCropY',
+          'photoCropZoom', 'photoRadius', 'photoFilter'])
+        && (!('uid' in after) || after.uid == request.auth.uid)
+        && after.type in ['학급 소식', '인터뷰', '자유 기사']
+        && after.title is string && after.title.size() > 0
+        && after.title.size() <= 60
+        && after.get('subtitle', '') is string
+        && after.get('subtitle', '').size() <= 80
+        && after.body is string && after.body.size() >= 10
+        && after.body.size() <= 5000
+        && after.get('useQuote', false) is bool
+        && after.get('quote', '') is string
+        && after.get('quote', '').size() <= 120
+        && after.get('photoCaption', '') is string
+        && after.get('photoCaption', '').size() <= 60
+        && after.author is string && after.author.size() > 0
+        && after.author.size() <= 20
+        && photoOk(after)
+        && after.issue is string
+        && after.issue == string(roomData(code).get('issue', '1'))
+        && after.order is int
+        && after.order >= 0
+        && after.order <= request.time.toMillis() + 60000
+        && after.createdAt == request.time;
+    }
+    // 발행 스냅샷 하위 문서 검증: 로고·요소 등 큰 값을 기자실 문서의
+    // publishedIssues 기록에서 분리해 저장한다(문서 1MiB 한도 보호).
+    function validIssueSnapshot(d) {
+      return d.keys().hasOnly([
+          'issue', 'date', 'name', 'size', 'sheetStyle', 'colorMode',
+          'language', 'publisher', 'editorName', 'editorNote',
+          'densityFirst', 'columnsFirst', 'densityRest', 'columnsRest',
+          'templateFirst', 'templateRest', 'pageLayouts', 'theme',
+          'mastheadFont', 'mastheadScale', 'mastheadColor', 'mastheadLogo',
+          'showHeaderFooter', 'pageFill', 'elements', 'pubId'
+        ])
+        && d.keys().hasAll(['issue'])
+        && issueOk(d.issue)
+        && d.get('date', '2026-01-01') is string
+        && d.get('date', '2026-01-01').matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && d.get('name', '신문') is string
+        && d.get('name', '신문').size() <= 40
+        && d.get('size', 'A3') in ['A2', 'A3', 'A4']
+        && d.get('sheetStyle', 'classic') in ['classic', 'modern', 'times']
+        && d.get('colorMode', 'color') in ['color', 'mono']
+        && d.get('language', 'ko') in ['ko', 'en']
+        && d.get('publisher', '') is string
+        && d.get('publisher', '').size() <= 60
+        && d.get('editorName', '') is string
+        && d.get('editorName', '').size() <= 40
+        && d.get('editorNote', '') is string
+        && d.get('editorNote', '').size() <= 1000
+        && d.get('densityFirst', 'normal') in ['roomy', 'normal', 'compact']
+        && d.get('columnsFirst', 2) in [2, 3]
+        && d.get('densityRest', 'normal') in ['roomy', 'normal', 'compact']
+        && d.get('columnsRest', 2) in [2, 3]
+        && d.get('templateFirst', 'classic') in ['classic', 'dense-news', 'magazine', 'photo-album', 'interview', 'briefs',
+            'lead-full', 'classic2', 'news3', 'photo-left', 'photo-right', 'poster',
+            'album-mix', 'mono-print', 'kids', 'home-letter', 'times', 'modern']
+        && d.get('templateRest', 'classic') in ['classic', 'dense-news', 'magazine', 'photo-album', 'interview', 'briefs',
+            'lead-full', 'classic2', 'news3', 'photo-left', 'photo-right', 'poster',
+            'album-mix', 'mono-print', 'kids', 'home-letter', 'times', 'modern']
+        && d.get('pageLayouts', []) is list
+        && d.get('pageLayouts', []).size() <= 40
+        && designFieldsOk(d)
+        && (!('pubId' in d) || (d.pubId is string && d.pubId.size() == 20));
+    }
     // 주인 기사 수정 검증: 옛 기사에 없는 필드는 건드리지 않고,
     // 있는 필드만 형태·길이를 본다. teacherProof가 남아 있으면 거부한다.
     // photoSize는 교사가 수동 조절한 사진 크기(%). 없으면 앱이 기사
@@ -335,6 +412,15 @@ service cloud.firestore {
         allow delete: if isOwner(code);
       }
 
+      // 발행 스냅샷(로고·요소 포함 그 호 설정): 방 주인만 읽고 쓴다.
+      // 학생·학부모에게는 공개본(publicIssues)으로만 나간다.
+      match /issueSnapshots/{issueId} {
+        allow get, list: if isOwner(code);
+        allow create, update: if isOwner(code)
+          && validIssueSnapshot(request.resource.data);
+        allow delete: if isOwner(code);
+      }
+
       match /articles/{articleId} {
         // 승인 기사는 로그인 후(익명/구글) 읽기 허용. 검토 중·반려는 방 주인과
         // 제출한 본인(uid 일치)만 읽는다. 본인 목록 쿼리는 where('uid','==',내 uid)여야 한다.
@@ -374,7 +460,7 @@ service cloud.firestore {
           && request.resource.data.author == resource.data.get('author', '')
           && roomData(code).get('status', 'open') == 'open'
           && roomData(code).get('acceptingArticles', true) == true
-          && validSubmission(code, request.resource.data);
+          && validResubmission(code, resource.data, request.resource.data);
         allow delete: if isOwner(code);
 
         // 기사별 댓글·교사 메모: 방 주인만 읽고 쓴다.
