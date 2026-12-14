@@ -798,16 +798,29 @@ export default function App() {
   }
 
   return (
-    <div className={`page view-${view}${view === 'my' ? ' view-write' : ''}`}>
+    <div className={`page view-${view}${view === 'my' || view === 'guide' ? ' view-write' : ''}`}>
       <header className="topbar no-print">
         <h1>우리반 신문 만들기</h1>
         {view !== 'public' && (
-        <nav>
+        <nav className={['write', 'my', 'guide'].includes(view) ? 'student-main-nav' : ''}
+          aria-label="메인 메뉴">
           <button className={view === 'home' ? 'on' : ''} onClick={() => setView('home')}>시작</button>
-          {/* 학생 화면(기사 쓰기·내가 쓴 기사)에서는 화면 안 탭 하나만 남긴다.
-              상단에 같은 메뉴를 또 두면 헷갈리고, 선생님 편집·지면 보기는
-              학생에게 보이지 않게 한다. 선생님 편집 진입은 시작 화면에서만. */}
-          {view !== 'write' && view !== 'my' && (
+          {/* 학생 메인 메뉴: 코드+이름으로 들어온 학생 화면에서는 상단
+              메뉴 하나만 둔다(화면 안 중복 탭 없음). 선생님 편집·지면 보기는
+              학생에게 보이지 않고, 선생님 편집 진입은 시작 화면에서만. */}
+          {['write', 'my', 'guide'].includes(view) ? (
+            <>
+              <button className={view === 'write' ? 'on' : ''}
+                aria-current={view === 'write' ? 'page' : undefined}
+                onClick={() => setView('write')}>기사 쓰기</button>
+              <button className={view === 'my' ? 'on' : ''}
+                aria-current={view === 'my' ? 'page' : undefined}
+                onClick={() => setView('my')}>내가 쓴 기사</button>
+              <button className={view === 'guide' ? 'on' : ''}
+                aria-current={view === 'guide' ? 'page' : undefined}
+                onClick={() => setView('guide')}>기사 작성 요령</button>
+            </>
+          ) : (
             <>
               <button className={view === 'teacher' ? 'on' : ''} onClick={() => setView('teacher')}>선생님 편집</button>
               <button className={view === 'preview' ? 'on' : ''} disabled={!room} onClick={() => setView('preview')}>지면 보기</button>
@@ -823,8 +836,8 @@ export default function App() {
         )}
       </header>
 
-      {/* 기사 쓰기·내가 쓴 기사 탭 전환 때 작성 상태가 초기화되지 않게 같은 키 */}
-      <ErrorBoundary key={`${view === 'my' ? 'write' : view}-${room?.code || 'noroom'}`}>
+      {/* 학생 메뉴(기사 쓰기·내가 쓴 기사·요령) 전환 때 작성 상태가 초기화되지 않게 같은 키 */}
+      <ErrorBoundary key={`${['my', 'guide'].includes(view) ? 'write' : view}-${room?.code || 'noroom'}`}>
       {view === 'public' && <PublicView pubId={publicId} />}
       {view === 'home' && (
         <Home
@@ -844,7 +857,7 @@ export default function App() {
           onOpenTeacher={() => setView('teacher')}
         />
       )}
-      {(view === 'write' || view === 'my') && room && studentName && (
+      {['write', 'my', 'guide'].includes(view) && room && studentName && (
         <WriteArticle room={room} studentName={studentName} authUser={authUser}
           tab={view} onTabChange={setView}
           showToast={showToast}
@@ -1315,17 +1328,15 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
   return (
     <main className="write-layout">
       <div className="write-head">
-        <nav className="student-tabs" aria-label="학생 메뉴">
-          <span className="student-tabs-inner">
-            <button type="button" className={tab === 'write' ? 'on' : ''}
-              aria-current={tab === 'write' ? 'page' : undefined}
-              onClick={() => onTabChange('write')}>기사 쓰기</button>
-            <button type="button" className={tab === 'my' ? 'on' : ''}
-              aria-current={tab === 'my' ? 'page' : undefined}
-              onClick={() => onTabChange('my')}>내가 쓴 기사</button>
-          </span>
-        </nav>
-        <h2>{tab === 'my' ? `${studentName} 기자가 쓴 기사` : `${studentName} 기자의 기사 쓰기`}</h2>
+        <h2>{tab === 'my' ? `${studentName} 기자가 쓴 기사`
+          : tab === 'guide' ? '기사 작성 요령'
+            : `${studentName} 기자의 기사 쓰기`}</h2>
+        {tab === 'guide' && (
+          <p className="guide-lead">
+            좋은 기사는 어렵지 않아요. 아래 요령을 보고, 예시 기사를 읽은 뒤
+            상단 <strong>기사 쓰기</strong> 메뉴에서 써 보세요.
+          </p>
+        )}
         {tab === 'write' && room.acceptingArticles === false && (
           <p className="closed-notice" role="status">
             <strong>지금은 기사 접수가 마감됐어요.</strong>
@@ -1537,7 +1548,127 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
         </p>
       </section>
       )}
+      {tab === 'guide' && <ArticleGuide onWrite={() => onTabChange('write')} />}
     </main>
+  );
+}
+
+/* ---------------- 기사 작성 요령 (학생 참고 페이지) ---------------- */
+const GUIDE_TIPS = [
+  {
+    title: '육하원칙으로 재료 모으기',
+    body: '기사를 쓰기 전에 여섯 가지를 먼저 적어 보세요. 누가, 언제, 어디서, 무엇을, 어떻게, 왜. 여섯 칸이 채워지면 기사 재료가 다 모인 거예요. 기사 쓰기 화면의 육하원칙 카드를 채우면 본문 초안이 자동으로 만들어져요.',
+    example: '누가: 우리 반 친구들 / 언제: 지난 금요일 / 어디서: 학교 운동장 / 무엇을: 줄넘기 대회 / 어떻게: 모둠별로 돌아가며 / 왜: 체력 키우기 주간이라서',
+  },
+  {
+    title: '표제와 부제 짓기',
+    body: '표제(제목)는 기사의 얼굴이에요. 가장 중요한 내용을 짧고 힘 있게 써요. 부제는 표제를 설명하는 한 줄이에요. 표제에 다 못 쓴 내용을 부제에 넣으면 돼요.',
+    example: '표제: “우리 반 줄넘기 왕은 누구?” / 부제: 금요일 운동장 대회에서 2모둠이 우승했어요',
+  },
+  {
+    title: '첫 문장은 중요한 것부터',
+    body: '신문 기사는 결론부터 써요. 첫 문장에 “무슨 일이 있었는지”를 한 번에 알려 주세요. 자세한 이야기는 그다음 문장부터 풀어 가면 돼요. 바쁜 독자도 첫 문장만 읽고 소식을 알 수 있어요.',
+    example: '“지난 금요일, 우리 반 줄넘기 대회에서 2모둠이 우승했다.”처럼 결과를 먼저 써요.',
+  },
+  {
+    title: '사실과 생각 구분하기',
+    body: '사실은 눈으로 보고 귀로 들은 그대로예요. 생각은 내 느낌이나 바람이에요. 기사에는 사실을 주로 쓰고, 생각은 “~라고 생각한다”, “~하면 좋겠다”처럼 내 생각임을 밝혀서 써요. 확실하지 않은 것은 쓰지 않거나, 확인한 뒤에 써요.',
+    example: '사실: “대회에 12명이 참가했다.” / 생각: “다음에도 또 하면 좋겠다.”',
+  },
+  {
+    title: '인용구 넣기',
+    body: '인용구는 신문에 크게 실리는 한마디예요. 인터뷰한 사람의 말이나, 기사에서 가장 인상 깊은 문장을 골라요. 다른 사람 말을 쓸 때는 따옴표로 묶고 누가 한 말인지 밝혀요. 기사 쓰기 화면에서 “인용구 넣기”를 켜면 넣을 수 있어요.',
+    example: '“줄이 발에 걸릴 때마다 친구들이 응원해 줘서 힘이 났어요.” — 우승한 민준 학생',
+  },
+  {
+    title: '사진 설명 쓰기',
+    body: '사진 아래 설명은 사진만 봐도 알 수 없는 것을 알려 줘요. 누가, 어디서, 무엇을 하는 모습인지 한 줄로 써요. “사진입니다” 같은 말은 필요 없어요.',
+    example: '“운동장에서 줄넘기를 뛰는 2모둠 친구들. 이날 최고 기록은 87개였다.”',
+  },
+  {
+    title: '제출 전 확인하기',
+    body: '제출 버튼을 누르기 전에 소리 내어 한 번 읽어 보세요. 이름과 날짜가 맞는지, 육하원칙이 빠지지 않았는지, 표제가 내용과 어울리는지 확인해요. 본문은 200~400자쯤이 딱 좋아요.',
+    example: '확인 목록: 표제 ✓ 부제 ✓ 육하원칙 ✓ 사진 설명 ✓ 맞춤법 ✓',
+  },
+];
+
+const GUIDE_EXAMPLES = [
+  {
+    kind: '학급 소식',
+    title: '우리 반 줄넘기 왕은 누구?',
+    subtitle: '금요일 운동장 대회에서 2모둠이 우승했어요',
+    paragraphs: [
+      '지난 금요일 점심시간, 학교 운동장에서 우리 반 줄넘기 대회가 열렸다. 체력 키우기 주간을 맞아 모둠별로 돌아가며 줄넘기를 뛰었고, 반 친구 12명이 모두 참가했다.',
+      '가장 많이 뛴 모둠은 2모둠이었다. 민준 학생은 한 번도 걸리지 않고 87개를 뛰어 이날 최고 기록을 세웠다. “줄이 발에 걸릴 때마다 친구들이 응원해 줘서 힘이 났어요.”라고 민준 학생은 말했다.',
+      '대회가 끝난 뒤 친구들은 “다음 달에도 또 하자”며 아쉬워했다. 선생님은 다음 대회 날짜를 곧 알려 주겠다고 했다.',
+    ],
+    point: '첫 문장에 결과를 먼저 썼고, 육하원칙(누가·언제·어디서·무엇을·어떻게·왜)이 모두 들어 있어요.',
+  },
+  {
+    kind: '인터뷰',
+    title: '“맛있는 급식, 비결은 정성이에요”',
+    subtitle: '급식실 영양 선생님을 만나 이야기를 들었어요',
+    paragraphs: [
+      '우리 학교 급식 메뉴는 누가 정할까? 궁금해서 급식실 영양 선생님을 찾아가 인터뷰했다.',
+      '선생님은 “학생들이 잘 먹는 메뉴와 영양을 골고루 챙기는 메뉴를 함께 넣으려고 해요. 제철 채소는 꼭 넣습니다.”라고 말했다. 가장 인기 있는 메뉴는 카레라이스와 치킨너겟이라고 했다.',
+      '마지막으로 선생님은 “남기지 않고 골고루 먹는 것이 건강해지는 비결이에요.”라며 웃었다. 인터뷰를 하고 나니 급식이 더 고맙게 느껴졌다.',
+    ],
+    point: '궁금한 점을 질문으로 시작하고, 선생님 말을 따옴표로 정확히 옮겼어요. 마지막은 내 느낌으로 마무리했어요.',
+  },
+  {
+    kind: '자유 기사',
+    title: '학교 앞 은행나무, 노랗게 물들다',
+    subtitle: '등굣길에서 만난 가을 풍경을 소개해요',
+    paragraphs: [
+      '요즘 등굣길에 있는 은행나무 잎이 노랗게 물들었다. 바람이 불면 노란 잎이 눈처럼 떨어져서 길바닥이 노란 카펫 같아진다.',
+      '은행나무는 가을이 되면 잎이 노랗게 변하는데, 떨어진 은행 열매에서는 고약한 냄새가 난다. 그래서 친구들은 열매를 밟지 않으려고 조심조심 걷는다.',
+      '노란 잎을 책갈피로 만들면 가을을 오래 간직할 수 있다. 이번 주말에 가족과 함께 은행잎 책갈피를 만들어 보는 것은 어떨까?',
+    ],
+    point: '내가 본 풍경(사실)과 알게 된 정보, 마지막에 독자에게 권하는 말까지 이어져요.',
+  },
+];
+
+function ArticleGuide({ onWrite }) {
+  return (
+    <div className="guide">
+      <section className="card step-card guide-tips" aria-label="기사문 작성 방법">
+        <h3>기사문, 이렇게 써요</h3>
+        <ol className="guide-tip-list">
+          {GUIDE_TIPS.map((tip, i) => (
+            <li key={tip.title} className="guide-tip">
+              <span className="step-num" aria-hidden="true">{i + 1}</span>
+              <div>
+                <h4>{tip.title}</h4>
+                <p>{tip.body}</p>
+                <p className="guide-example-line">{tip.example}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="guide-examples" aria-label="예시 기사">
+        <h3 className="guide-examples-title">예시 기사를 읽어 보세요</h3>
+        {GUIDE_EXAMPLES.map((ex) => (
+          <article key={ex.title} className="card guide-example">
+            <span className="kicker">{ex.kind} 예시</span>
+            <h4 className="guide-example-title">{ex.title}</h4>
+            <p className="guide-example-subtitle">{ex.subtitle}</p>
+            {ex.paragraphs.map((para, i) => (
+              <p key={i} className="guide-example-para">{para}</p>
+            ))}
+            <p className="guide-point"><strong>읽을 때 볼 점:</strong> {ex.point}</p>
+          </article>
+        ))}
+      </section>
+
+      <div className="guide-cta">
+        <p>요령을 봤으면 이제 내 기사를 써 볼 차례예요.</p>
+        <button type="button" className="primary big" onClick={onWrite}>
+          기사 쓰러 가기
+        </button>
+      </div>
+    </div>
   );
 }
 
