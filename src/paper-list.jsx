@@ -285,13 +285,14 @@ export default function PaperList({
       </div>
     )}
 
-    <div className="papers-all-pdf">
+    <details className="papers-all-pdf">
+      <summary>모든 신문 PDF로 보내기</summary>
       <label className="check-row">
         <input type="checkbox" checked={includeCurrent}
           onChange={(e) => setIncludeCurrent(e.target.checked)} />
         만드는 중인 제{currentIssue}호도 포함
       </label>
-      <button className="big archive-all-btn"
+      <button className="archive-all-btn"
         disabled={publishedIssues.length === 0 && !includeCurrent}
         onClick={() => setArchive('all')}>
         모든 신문 PDF로 보내기
@@ -302,7 +303,7 @@ export default function PaperList({
           : `발행한 모든 호${includeCurrent ? '와 만드는 중인 호' : ''}를 순서대로, `
             + '호마다 새 쪽으로 한 파일에 저장해요.'}
       </p>
-    </div>
+    </details>
   </section>
 </main>
   );

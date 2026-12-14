@@ -720,6 +720,9 @@ export default function App() {
   // 기자실 목록에서 발행한 호를 눌러 들어오면 그 호 지면을 바로 연다.
   const [teacherIntent, setTeacherIntent] = useState(null); // {code, archiveIssue, nonce}
   const [previewNonce, setPreviewNonce] = useState(0);
+  // 미리보기를 연 곳(신문 목록/기사 검토)을 기억해 닫으면 그 화면으로 돌아간다.
+  const [previewFrom, setPreviewFrom] = useState('papers');
+  const [teacherMount, setTeacherMount] = useState(0);
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
 
   // 로그인 상태를 구독한다. 학부모 공개 화면에서는 로그인 없이 열람한다.
@@ -837,7 +840,7 @@ export default function App() {
             <>
               <button className={view === 'teacher' ? 'on' : ''} onClick={() => setView('teacher')}>선생님 편집</button>
               <button className={view === 'preview' ? 'on' : ''}
-                onClick={() => (room ? setView('preview')
+                onClick={() => (room ? (setPreviewFrom('papers'), setView('preview'))
                   : showToast('기자실을 먼저 열어 주세요. 선생님 편집에서 내 기자실을 골라 편집실을 열면 지면을 볼 수 있어요.'))}>지면 보기</button>
             </>
           )}
@@ -881,7 +884,7 @@ export default function App() {
       )}
       {view === 'teacher' && (
         <Teacher
-          key={teacherIntent ? `${teacherIntent.code}-${teacherIntent.nonce}` : 'teacher'}
+          key={`${teacherIntent ? `${teacherIntent.code}-${teacherIntent.nonce}` : 'teacher'}-${teacherMount}`}
           room={room} authUser={authUser}
           initialArchive={teacherIntent && room && teacherIntent.code === room.code
             ? teacherIntent.archiveIssue : null}
@@ -891,12 +894,17 @@ export default function App() {
           onRoomDeleted={handleRoomDeleted}
           onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
           showToast={showToast}
-          goPreview={() => { setPreviewNonce(Date.now()); setView('preview'); }}
+          initialTab={previewFrom}
+          goPreview={(from) => {
+            setPreviewFrom(from === 'articles' ? 'articles' : 'papers');
+            setPreviewNonce(Date.now()); setView('preview');
+          }}
         />
       )}
       {view === 'preview' && room && (
         <Preview key={previewNonce || 'preview'} room={room} authUser={authUser}
-          showToast={showToast} />
+          showToast={showToast}
+          onClose={() => { setTeacherMount((n) => n + 1); setView('teacher'); }} />
       )}
       </ErrorBoundary>
 
@@ -1742,7 +1750,7 @@ async function downloadWorkbook(kind) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, initialArchive, onRoomDeleted }) {
+function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, initialArchive, initialTab, onRoomDeleted }) {
   const [articles, setArticles] = useState([]);
   const [studentsText, setStudentsText] = useState('');
   const [geminiKey, setGeminiKeyState] = useState(getGeminiKey());
@@ -1769,7 +1777,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   useEffect(() => {
     try { localStorage.setItem('cn-article-layout', articleLayout); } catch {}
   }, [articleLayout]);
-  const [tab, setTab] = useState('papers'); // papers|articles|settings|invite|roster|ai|rooms
+  const [tab, setTab] = useState(initialTab || 'papers'); // papers|articles|settings|invite|roster|ai|rooms
+  const [archiveFrom, setArchiveFrom] = useState('papers'); // 지난호 미리보기를 연 곳
+  const [expandedId, setExpandedId] = useState(null); // 기사 검토에서 본문을 펼친 기사
   const [issueThumbs, setIssueThumbs] = useState({}); // 호수 -> 썸네일 재료
   const thumbCacheRef = useRef({}); // 호수 -> 썸네일 재료 캐시(탭 재방문 시 재읽기 방지)
   const [currentCounts, setCurrentCounts] = useState(null); // {total, approved, pending}
@@ -2041,6 +2051,11 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     setEditIssue(String(issue) === currentIssue ? null : String(issue));
     setTab('articles');
   };
+  const openArchive = (value, from) => {
+    setArchiveFrom(from === 'articles' ? 'articles' : 'papers');
+    setArchive(value);
+  };
+  const closeArchive = () => { setArchive(null); setTab(archiveFrom); };
   const approvedCountOf = (issue) => archiveCounts[String(issue)] ?? '…';
   // 내 기자실 메뉴에서 기자실 전환: 현재 기자실 상태를 새 기자실으로 바꾸고 편집 상태를 비운다.
   // 발행한 호 칩으로 들어오면 그 호 지면을 바로 연다.
@@ -2518,7 +2533,6 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     return (
       <main>
         <div className="row no-print preview-tools archive-tools">
-          <button onClick={() => setArchive(null)}>편집 화면으로 돌아가기</button>
           {archive !== 'all' && (
             <button onClick={() => openIssueEdit(archive)}>제{archive}호 편집하기</button>
           )}
@@ -2538,6 +2552,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               : `인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장'을 고르면 돼요.`}
             {' '}인쇄 옵션: 배경 그래픽 켜기 / 여백 최소
           </span>
+          <button className="preview-close" onClick={closeArchive}>닫기</button>
         </div>
         <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
         {archiveLoading && <p className="hint no-print">신문을 불러오는 중이에요…</p>}
@@ -2559,7 +2574,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       <aside className="teacher-menu no-print">
         <nav className="side-menu" aria-label="편집실 메뉴">
           {[['papers', '신문 목록'],
-            ['articles', `기사 검토${(currentCounts?.pending ?? counts.pending) > 0 ? ` (검토 중 ${currentCounts?.pending ?? counts.pending})` : ''}`],
+            ['articles', '기사 검토'],
             ['roster', '명단'], ['invite', '참여 안내'], ['settings', '신문 설정'],
             ['ai', 'AI 설정'], ['rooms', '내 기자실']].map(([key, label]) => (
             <button key={key} type="button" aria-current={tab === key ? 'page' : undefined}
@@ -2639,27 +2654,22 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         <div className={`article-list layout-${articleLayout}`}>
         {listedArticles.map((a) => (
           <article key={a.id} className={`article-row ${a.status}`}>
-            <div className="article-head">
+            <div className="article-line">
               <span className={`badge ${a.status}`}>
                 {a.status === 'pending' ? '검토 중' : a.status === 'approved' ? '승인' : a.status === 'rejected' ? '반려' : a.status || '상태 없음'}
               </span>
-              <strong>{textOf(a.title, '제목 없음')}</strong>
-              <span className="hint">{textOf(a.type, '학급 소식')} · {textOf(a.author, '이름 없음')} 기자</span>
-            </div>
-            {a.subtitle && <p className="subtitle">{textOf(a.subtitle)}</p>}
-            {a.status === 'rejected' && textOf(a.rejectReason).trim() && (
-              <p className="reject-reason">
-                <strong>반려 사유:</strong> {textOf(a.rejectReason).trim()}
-              </p>
-            )}
-            <p className="body-preview">{textOf(a.body)}</p>
-            {typeof a.photo === 'string' && a.photo && <img className="photo-thumb" src={a.photo} alt={textOf(a.photoCaption, '기사 사진')} />}
+              <strong className="article-title">{textOf(a.title, '제목 없음')}</strong>
+              <span className="hint article-meta">{textOf(a.type, '학급 소식')} · {textOf(a.author, '이름 없음')} 기자</span>
             <div className="row wrap article-actions">
+              <button aria-expanded={expandedId === a.id}
+                onClick={() => setExpandedId(expandedId === a.id ? null : a.id)}>
+                {expandedId === a.id ? '접기' : '보기'}
+              </button>
               {a.status !== 'approved' && (
                 <button className="approve-btn" disabled={isPastEdit}
                   title={isPastEdit ? "이미 발행된 호는 여기서 승인할 수 없어요. '현재 호로 복사'를 이용해 주세요." : undefined}
                   onClick={() => setStatus(a, 'approved')}>
-                  승인 도장 찍기
+                  승인
                 </button>
               )}
               {isPastEdit && a.status === 'pending' && (
@@ -2683,11 +2693,31 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                 })}>
                 {editing?.id === a.id ? '편집 닫기' : '편집'}
               </button>
-              <button disabled={busy} onClick={() => runPolish(a)}>AI 다듬기</button>
               <button disabled={!canMove(a, -1)} onClick={() => move(a, -1)} aria-label="위로">↑</button>
               <button disabled={!canMove(a, 1)} onClick={() => move(a, 1)} aria-label="아래로">↓</button>
               <button className="danger" onClick={() => remove(a)}>삭제</button>
             </div>
+            </div>
+            {expandedId === a.id && (
+              <div className="article-detail">
+                {a.subtitle && <p className="subtitle">{textOf(a.subtitle)}</p>}
+                {a.status === 'rejected' && textOf(a.rejectReason).trim() && (
+                  <p className="reject-reason">
+                    <strong>반려 사유:</strong> {textOf(a.rejectReason).trim()}
+                  </p>
+                )}
+                <p className="body-preview">{textOf(a.body)}</p>
+                {quoteEnabledOf(a) && textOf(a.quote).trim() && (
+                  <blockquote className="article-quote">{textOf(a.quote).trim()}</blockquote>
+                )}
+                {typeof a.photo === 'string' && a.photo && (
+                  <figure className="article-detail-photo">
+                    <img className="photo-thumb" src={a.photo} alt={textOf(a.photoCaption, '기사 사진')} />
+                    {textOf(a.photoCaption).trim() && <figcaption>{textOf(a.photoCaption).trim()}</figcaption>}
+                  </figure>
+                )}
+              </div>
+            )}
             {rejecting?.id === a.id && (
               <div className="edit-box reject-box">
                 <label>반려 사유 <span className="label-note">선택 · 학생 "내가 쓴 기사"에 보여요</span>
@@ -2725,6 +2755,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             )}
             {editing?.id === a.id && (
               <div className="edit-box">
+                <div className="row wrap edit-ai-row">
+                  <button disabled={busy} onClick={() => runPolish(a)}>AI 다듬기</button>
+                  <span className="hint">AI 제안은 원문과 비교한 뒤 적용할 수 있어요.</span>
+                </div>
                 <label>표제<input value={editing.title || ''} maxLength={60}
                   onChange={(e) => setEditing({ ...editing, title: e.target.value })} /></label>
                 <label>부제<input value={editing.subtitle || ''} maxLength={80}
@@ -2788,10 +2822,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         ))}
         </div>
         {isPastEdit
-          ? <button className="primary big" onClick={() => setArchive(visibleIssue)}>제{visibleIssue}호 미리보기</button>
+          ? <button className="primary big" onClick={() => openArchive(visibleIssue, 'articles')}>제{visibleIssue}호 미리보기</button>
           : (
             <div className="row wrap preview-entry">
-              <button className="primary big" onClick={() => goPreview()}>미리보기</button>
+              <button className="primary big" onClick={() => goPreview('articles')}>미리보기</button>
               <span className="hint">미리보기 화면에서 인쇄와 검토 중 기사 포함을 고를 수 있어요. 인쇄·PDF와 학생용 보기에는 승인 기사만 나가요.</span>
             </div>
           )}
@@ -2910,12 +2944,12 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           visibleIssue={visibleIssue} busy={busy}
           showToast={showToast}
           openIssueEdit={openIssueEdit}
-          goPreview={goPreview}
+          goPreview={() => goPreview('papers')}
           copyText={copyText} deletePublishedIssue={deletePublishedIssue}
           republishPublicIssue={republishPublicIssue}
           togglePublicVisibility={togglePublicVisibility}
           createPublicLink={createPublicLink}
-          setArchive={setArchive} includeCurrent={includeCurrent}
+          setArchive={(v) => openArchive(v, 'papers')} includeCurrent={includeCurrent}
           setIncludeCurrent={setIncludeCurrent} />
       )}
       {tab === 'ai' && (
@@ -3187,7 +3221,7 @@ function JoinCodeSettings({ room, authUser, busy, setBusy, showToast, onRoomChan
 }
 
 /* ---------------- 지면 미리보기 · 인쇄 ---------------- */
-function Preview({ room, authUser, showToast }) {
+function Preview({ room, authUser, showToast, onClose }) {
   const [articles, setArticles] = useState(null); // null=불러오는 중
   const [size, setSize] = useState(sizeOf(room.size));
   // 승인 전 미리보기는 기자실 주인(선생님 구글 계정)만 켤 수 있다.
@@ -3270,6 +3304,7 @@ function Preview({ room, authUser, showToast }) {
               : `승인된 기사만 보여요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장'을 고르면 돼요.`}
           {' '}인쇄 옵션: 배경 그래픽 켜기 / 여백 최소
         </span>
+        {onClose && <button className="preview-close" onClick={onClose}>닫기</button>}
       </div>
       <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
       {articles === null

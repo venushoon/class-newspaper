@@ -1741,3 +1741,84 @@ main:not(.card) > .hint { color: rgba(255, 253, 240, .85); }
     .review-segmented button { flex: 1 1 0; }
   }
 }
+
+/* ============================================================
+   개편 2차: 미리보기 닫기 / 기사 검토 한 줄 / 모든 신문 PDF 접이식
+   ============================================================ */
+@media screen {
+  /* 미리보기·지난호 도구줄 닫기 버튼은 우측 상단 끝 */
+  .preview-tools .preview-close { margin-left: auto; flex: 0 0 auto; }
+
+  /* 모든 신문 PDF: 목록 하단 접이식, 작은 버튼 */
+  .papers-all-pdf { margin-top: 18px; }
+  .papers-all-pdf summary {
+    display: inline-flex; align-items: center; min-height: 40px;
+    padding: 6px 14px; cursor: pointer; white-space: nowrap;
+    border: 1.5px solid var(--ink); border-radius: 999px;
+    background: #fff; font-size: 14px; font-weight: 700;
+  }
+  .papers-all-pdf .check-row { margin-top: 12px; }
+  .papers-all-pdf .archive-all-btn {
+    min-height: var(--btn-h); padding: 0 18px; margin-top: 8px;
+  }
+
+  /* 기사 검토 목록: 본문 없이 한 줄(배지·제목·분야·버튼) */
+  .article-list.layout-list .article-row { padding: 8px 0; }
+  .article-line {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+  }
+  .article-line .badge { flex: 0 0 auto; }
+  .article-line .article-title {
+    flex: 1 1 180px; min-width: 0; font-size: 17px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .article-line .article-meta { flex: 0 0 auto; white-space: nowrap; }
+  .article-line .article-actions {
+    margin: 0 0 0 auto; flex-wrap: wrap; justify-content: flex-end;
+  }
+  .article-line .article-actions button {
+    min-height: 40px; padding: 0 12px; white-space: nowrap;
+  }
+  .article-detail {
+    margin: 10px 0 4px; padding: 12px 14px;
+    border: 1.5px dashed #c3d4c6; border-radius: 6px; background: #fffdf4;
+  }
+  .article-detail .body-preview { margin: 6px 0; }
+  .article-detail .photo-thumb { max-width: min(320px, 100%); margin: 8px 0 0; }
+  .article-detail-photo { margin: 0; }
+  .article-detail-photo figcaption { font-size: 13.5px; color: #595959; margin-top: 4px; }
+  .article-quote {
+    margin: 8px 0; padding: 8px 14px; border-left: 4px solid var(--pencil);
+    font-weight: 700;
+  }
+  .edit-ai-row { align-items: center; margin-bottom: 10px; }
+  .edit-ai-row button { min-height: 40px; padding: 0 14px; }
+
+  /* 기사 검토 그리드: 더 작게 3열 카드, 버튼 정렬 */
+  .article-list.layout-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+  }
+  .article-list.layout-grid .article-row { padding: 12px; }
+  .article-list.layout-grid .article-line { align-items: flex-start; }
+  .article-list.layout-grid .article-title {
+    flex-basis: 100%; white-space: normal; overflow-wrap: break-word;
+  }
+  .article-list.layout-grid .article-meta { flex-basis: 100%; }
+  .article-list.layout-grid .article-actions {
+    margin-left: 0; justify-content: flex-start; width: 100%;
+  }
+  .article-list.layout-grid .article-actions button {
+    flex: 1 1 calc(33.333% - 6px); padding: 0 6px; font-size: 13.5px;
+  }
+  @media (max-width: 1100px) {
+    .article-list.layout-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 640px) {
+    .article-list.layout-grid { grid-template-columns: minmax(0, 1fr); }
+    .article-line .article-title { flex-basis: calc(100% - 110px); }
+    .article-line .article-meta { flex-basis: 100%; }
+    .article-line .article-actions { margin-left: 0; width: 100%; justify-content: flex-start; }
+    .article-line .article-actions button { flex: 1 1 calc(25% - 6px); padding: 0 6px; }
+    .preview-tools .preview-close { margin-left: 0; }
+  }
+}
