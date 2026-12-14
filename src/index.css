@@ -951,6 +951,11 @@ button.big { white-space: normal; line-height: 1.3; overflow-wrap: break-word; }
   background: var(--pencil); color: var(--ink); border-color: var(--ink);
   transform: rotate(-1deg); box-shadow: 3px 3px 0 rgba(0, 0, 0, .35);
 }
+/* 방을 열기 전 메뉴: 보이되 비활성으로 읽히게(점선·흐림 과다 방지) */
+.side-menu button:disabled {
+  opacity: .75; color: rgba(255, 253, 240, .72);
+  border: 2px solid transparent; cursor: not-allowed;
+}
 .teacher-menu .accepting-toggle { margin-left: 0; justify-content: center; }
 .workbook-download {
   display: grid; gap: 8px; justify-items: center; text-align: center;

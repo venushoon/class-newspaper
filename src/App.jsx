@@ -828,6 +828,11 @@ export default function App() {
               <button className={view === 'guide' ? 'on' : ''}
                 aria-current={view === 'guide' ? 'page' : undefined}
                 onClick={() => setView('guide')}>기사 작성 요령</button>
+              {/* 구글 로그인한 선생님이 학생 화면을 확인할 때는 편집실로
+                  돌아갈 길을 남긴다. 학생(익명 로그인)에게는 보이지 않는다. */}
+              {isTeacherAccount && (
+                <button onClick={() => setView('teacher')}>선생님 편집</button>
+              )}
             </>
           ) : (
             <>
@@ -1920,31 +1925,66 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   };
 
   if (!loggedIn) {
+    // 구글 로그인한 선생님은 방이 열려 있지 않아도(방 삭제 후·처음 진입)
+    // 편집실 메뉴가 통째로 사라지지 않게 사이드메뉴를 그대로 보여 준다.
+    // 방을 골라 열면 나머지 메뉴가 활성화된다.
+    if (isTeacherAccount) {
+      return (
+        <div className="teacher-shell">
+          <aside className="teacher-menu no-print">
+            <nav className="side-menu" aria-label="편집실 메뉴">
+              {[['papers', '신문 목록'], ['articles', '기사 검토'], ['roster', '명단'],
+                ['invite', '참여 안내'], ['settings', '신문 설정'], ['ai', 'AI 설정'],
+                ['rooms', '내 방']].map(([key, label]) => (
+                <button key={key} type="button" disabled={key !== 'rooms'}
+                  aria-current={key === 'rooms' ? 'page' : undefined}
+                  className={key === 'rooms' ? 'on' : ''}
+                  title={key === 'rooms' ? undefined : '방을 먼저 열어 주세요'}>
+                  {label}
+                </button>
+              ))}
+            </nav>
+            <div className="workbook-download">
+              <strong>기사 초고 워크북</strong>
+              <div>
+                <button type="button" onClick={() => downloadWorkbook('hwpx')}>한글 받기</button>
+                <button type="button" onClick={() => downloadWorkbook('pdf')}>PDF 받기</button>
+              </div>
+            </div>
+            <p className="side-menu-room">
+              {authUser.displayName || '선생님'} 선생님
+            </p>
+          </aside>
+          <div className="teacher-content">
+            <main className="card rooms-card">
+              <p className="role-tag">선생님용</p>
+              <h2>편집실 열기</h2>
+              <div className="account-row">
+                <span>{authUser.displayName || '선생님'} · {authUser.email}</span>
+                <button type="button" disabled={busy} onClick={googleLogout}>로그아웃</button>
+              </div>
+              <p className="hint">
+                방을 골라 편집실을 열면 왼쪽 메뉴의 신문 목록·기사 검토·명단·참여 안내를 쓸 수 있어요.
+              </p>
+              <MyRooms authUser={authUser} showToast={showToast} onEnter={onLogin}
+                onDeleted={onRoomDeleted} onRoomsLoaded={setRoomCount} />
+              {roomCount !== null && (roomCount === 0 || showCreate ? (
+                <CreateRoomForm authUser={authUser} showToast={showToast} onRoomReady={onLogin} />
+              ) : (
+                <button type="button" className="primary" disabled={busy}
+                  onClick={() => setShowCreate(true)}>새 신문 방 만들기</button>
+              ))}
+            </main>
+          </div>
+        </div>
+      );
+    }
     return (
       <main className="card narrow teacher-login">
         <p className="role-tag">선생님용</p>
         <h2>편집실 열기</h2>
-        {!isTeacherAccount ? (
-          <>
-            <p className="hint login-hint">선생님은 구글 계정으로 로그인해요. 어느 기기에서든 로그인하면 내 신문 방이 바로 열려요.</p>
-            <GoogleButton busy={busy} onClick={googleLogin} />
-          </>
-        ) : (
-          <>
-            <div className="account-row">
-              <span>{authUser.displayName || '선생님'} · {authUser.email}</span>
-              <button type="button" disabled={busy} onClick={googleLogout}>로그아웃</button>
-            </div>
-            <MyRooms authUser={authUser} showToast={showToast} onEnter={onLogin}
-              onDeleted={onRoomDeleted} onRoomsLoaded={setRoomCount} />
-            {roomCount !== null && (roomCount === 0 || showCreate ? (
-              <CreateRoomForm authUser={authUser} showToast={showToast} onRoomReady={onLogin} />
-            ) : (
-              <button type="button" className="primary" disabled={busy}
-                onClick={() => setShowCreate(true)}>새 신문 방 만들기</button>
-            ))}
-          </>
-        )}
+        <p className="hint login-hint">선생님은 구글 계정으로 로그인해요. 어느 기기에서든 로그인하면 내 신문 방이 바로 열려요.</p>
+        <GoogleButton busy={busy} onClick={googleLogin} />
       </main>
     );
   }
