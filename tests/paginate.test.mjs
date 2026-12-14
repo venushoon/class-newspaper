@@ -53,6 +53,12 @@ test('요소 너비는 단 기준이고 widthPct가 덮는다', () => {
   assert.equal(quiz.answer, '보기 1');
   assert.equal(quiz.span, 'col1');
   assert.equal(quiz.widthPct, 45);
+  assert.equal(quiz.place, 'top'); // 옛 요소는 기사 위 유지
+  const [fill] = elementsOf({ elements: [{
+    id: 'n1', type: 'notice', title: '알림', body: '내용',
+    page: 0, order: 0, span: 'col1', place: 'bottom',
+  }] });
+  assert.equal(fill.place, 'bottom'); // 빈 구석 요소는 기사 아래
 });
 
 test('1단 요소 둘은 나란히 앉아 전폭 둘보다 예산을 덜 쓴다', () => {

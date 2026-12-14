@@ -220,9 +220,14 @@ export function elementsOf(src) {
       span: elementSpanOf(e),
       widthPct: Number.isFinite(Number(e.widthPct)) && Number(e.widthPct) > 0
         ? Math.min(100, Math.max(20, Math.round(Number(e.widthPct)))) : null,
+      // 면 안 위치: top은 기사 위, bottom은 기사 아래. 옛 요소는 top 유지.
+      // 빈 구석 채우기로 넣는 요소는 bottom이라 마지막 면 아래 빈 곳에 앉는다.
+      place: e.place === 'bottom' ? 'bottom' : 'top',
       page: Math.min(39, Math.max(0, Math.round(Number(e.page) || 0))),
       order: Number.isFinite(Number(e.order)) ? Number(e.order) : i * 10,
-    })).sort((a, b) => a.page - b.page || a.order - b.order);
+    })).sort((a, b) => a.page - b.page
+      || (a.place === b.place ? 0 : a.place === 'top' ? -1 : 1)
+      || a.order - b.order);
 }
 export function designOf(src) {
   const color = String(src?.mastheadColor || '');
@@ -518,17 +523,24 @@ export function paginateArticles(articles, size, layout = null) {
     const columns = lay.sideFor(pageIdx).columns;
     const items = (lay.elements || []).filter((e) => e.page === pageIdx);
     if (items.length === 0) return 0;
-    let total = 0; let rowW = 0; let rowH = 0; let rows = 0;
-    items.forEach((e) => {
-      const w = elementWidthPct(e, columns);
-      // 화면에서는 flex-basis가 간격 몫을 빼고 잡히므로 너비 합만 본다.
-      if (rowW > 0 && rowW + w > 100.5) {
-        total += rowH; rows += 1; rowW = 0; rowH = 0;
-      }
-      rowW += w;
-      rowH = Math.max(rowH, elementHeight(e, columns));
-    });
-    return total + rowH + rows * 12 + 18;
+    // 기사 위(top)와 아래(bottom)는 따로 flex 줄바꿈되므로 그룹별로 센다.
+    let sum = 0;
+    for (const place of ['top', 'bottom']) {
+      const group = items.filter((e) => (e.place === 'bottom') === (place === 'bottom'));
+      if (group.length === 0) continue;
+      let total = 0; let rowW = 0; let rowH = 0; let rows = 0;
+      group.forEach((e) => {
+        const w = elementWidthPct(e, columns);
+        // 화면에서는 flex-basis가 간격 몫을 빼고 잡히므로 너비 합만 본다.
+        if (rowW > 0 && rowW + w > 100.5) {
+          total += rowH; rows += 1; rowW = 0; rowH = 0;
+        }
+        rowW += w;
+        rowH = Math.max(rowH, elementHeight(e, columns));
+      });
+      sum += total + rowH + rows * 12 + 18;
+    }
+    return sum;
   };
   const budget = (pageIdx) => Math.max(240, (spec.pageH
     - (pageIdx === 0 ? spec.masthead : spec.smallHeader) - spec.footer) * 0.94

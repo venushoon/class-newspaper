@@ -75,11 +75,19 @@ service cloud.firestore {
     function publicIssueData(pubId) {
       return get(/databases/$(database)/documents/publicIssues/$(pubId)).data;
     }
+    // 부모 공개본이 이미 지워졌으면 get().data가 Null 오류를 내므로
+    // exists()로 먼저 확인한다(공개 중단한 호 삭제 때 하위 조회가
+    // evaluation error로 실패하던 문제 방지).
+    function publicIssueExists(pubId) {
+      return exists(/databases/$(database)/documents/publicIssues/$(pubId));
+    }
     function isPublicOwner(pubId) {
-      return signedIn() && publicIssueData(pubId).get('ownerUid', '') == request.auth.uid;
+      return signedIn() && publicIssueExists(pubId)
+        && publicIssueData(pubId).get('ownerUid', '') == request.auth.uid;
     }
     function publicReady(pubId) {
-      return publicIssueData(pubId).get('ready', false) == true;
+      return publicIssueExists(pubId)
+        && publicIssueData(pubId).get('ready', false) == true;
     }
     // 프로페셔널 편집 디자인 필드(테마·제호·요소·머리글/바닥글).
     function designFieldsOk(d) {
@@ -491,7 +499,8 @@ service cloud.firestore {
     // 분할 발행 중(ready=false)에는 주인 외 읽기를 차단한다.
     match /publicIssues/{pubId} {
       allow get: if pubId.size() == 20
-        && (resource.data.get('ready', false) == true
+        && (resource == null
+          || resource.data.get('ready', false) == true
           || (signedIn() && resource.data.get('ownerUid', '') == request.auth.uid));
       allow list: if false;
       allow create: if pubId.size() == 20

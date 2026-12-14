@@ -404,13 +404,39 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
   return pubId;
 }
 
-// 공개본 문서와 하위 기사를 모두 삭제한다(공개 중단·발행호 삭제·기자실 삭제 공용).
+// 공개 중단: 문서를 지우지 않고 ready:false로 링크만 막는다.
+// 조회수(views)가 보존돼 다시 공개해도 0부터 시작하지 않고,
+// 나중에 호·기자실을 지울 때도 하위 기사 조회가 정상 동작한다.
+// 이미 지워진 옛 공개본(not-found)은 중단된 것으로 본다.
+// ready 전환이 거부되면(규칙 게시 전 등) 예전처럼 삭제해 링크를 막는다.
+async function hidePublicIssueDocs(pubId) {
+  if (!isPubId(pubId)) return;
+  try {
+    await updateDoc(doc(db, 'publicIssues', pubId),
+      { ready: false, updatedAt: serverTimestamp() });
+  } catch (e) {
+    if (e?.code === 'not-found') return; // 이미 없음 = 링크도 없음
+    await deletePublicIssueDocs(pubId);
+  }
+}
+
+// 공개본 문서와 하위 기사를 모두 삭제한다(발행호 삭제·기자실 삭제 공용).
 // 먼저 ready:false로 링크를 막고 지운다. 실패를 삼키지 않고 위로 던져,
 // 학부모 링크가 계속 열리는데 화면만 "공개 중단"으로 보이는 일이 없게 한다.
-// 이미 지워진 문서(not-found)만 성공으로 본다.
+// 부모 문서가 이미 없으면(옛 방식 공개 중단) 하위 목록 조회가 규칙에서
+// 거부되므로, 없음으로 확인되면 정리된 것으로 본다.
 async function deletePublicIssueDocs(pubId) {
   if (!isPubId(pubId)) return;
   const pubRef = doc(db, 'publicIssues', pubId);
+  try {
+    const snap = await getDoc(pubRef);
+    if (!snap.exists()) return; // 이미 없음
+  } catch (e) {
+    // 없는 문서는 규칙상 permission-denied로 올 수 있다(resource가 null).
+    // ready:false인 남의 문서도 같은 오류지만 링크는 이미 막힌 상태다.
+    if (e?.code === 'permission-denied') return;
+    throw e;
+  }
   let readyError = null;
   try {
     await updateDoc(pubRef, { ready: false, updatedAt: serverTimestamp() });
@@ -715,6 +741,14 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
         await updateDoc(doc(db, 'rooms', r.code),
           { status: 'closed', teacherProof: deleteField() });
       } catch { /* 닫기 실패해도 삭제는 계속한다 */ }
+      // 공개본·스냅샷 정리를 기사보다 먼저 한다. 여기서 실패하면 기사는
+      // 그대로 남아 있어, 기사만 지워진 채 기자실이 남는 일이 없다.
+      // 공개 중단 호도 시도한다(ready:false 문서 삭제, 옛 삭제본은 통과).
+      for (const rec of publishedOf(r)) {
+        if (isPubId(rec.pubId)) await deletePublicIssueDocs(rec.pubId);
+        try { await deleteDoc(issueSnapshotRef(r.code, rec.issue)); }
+        catch (e) { if (e?.code !== 'not-found') throw e; }
+      }
       let deletedArticles = 0;
       for (let round = 0; round < 10; round++) {
         const snap = await getDocs(collection(db, 'rooms', r.code, 'articles'));
@@ -728,14 +762,9 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
           await batch.commit();
         }
       }
-          for (const id of ['teacher', 'claim']) {
+      for (const id of ['teacher', 'claim']) {
         try { await deleteDoc(doc(db, 'rooms', r.code, 'private', id)); }
         catch { /* 읽기 차단된 잔재 문서는 남아도 기자실·기사는 지워진다 */ }
-      }
-      for (const rec of publishedOf(r)) {
-        if (isPubId(rec.pubId)) await deletePublicIssueDocs(rec.pubId);
-        try { await deleteDoc(issueSnapshotRef(r.code, rec.issue)); }
-        catch (e) { if (e?.code !== 'not-found') throw e; }
       }
       // 참여번호 매핑도 함께 지워 삭제한 기자실 번호를 다른 기자실이 쓸 수 있게 한다.
       if (joinCodeOf(r)) {
@@ -750,7 +779,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
       showToast(`'${r.name}' 기자실과 기사 ${deletedArticles}건을 지웠어요.`);
     } catch (e) {
       showToast(e?.code === 'permission-denied'
-        ? '삭제가 거부됐어요. 이 기자실의 주인 계정인지 확인해 주세요.'
+        ? `삭제가 거부됐어요. 주인 계정인지, 규칙이 게시됐는지 확인해 주세요. (${e.message})`
         : `기자실 삭제 실패: ${e.message}`);
     } finally { setBusyCode(''); }
   };
@@ -2183,7 +2212,7 @@ function DesignSettings({ form, setForm, showToast }) {
       answer: type === 'quiz' ? '정답' : '',
       // 빈 구석에 넣기 좋게 기본은 1단(일정 표는 2단, 구분선은 전폭).
       span: type === 'divider' ? 'full' : type === 'schedule' ? 'col2' : 'col1',
-      widthPct: null,
+      widthPct: null, place: 'top',
       page: 0, order: elements.length * 10,
     }]);
   };
@@ -2296,6 +2325,18 @@ function DesignSettings({ form, setForm, showToast }) {
               </button>
             ))}
             {el.widthPct ? <span className="element-width-pct">직접 조절 {el.widthPct}%</span> : null}
+          </div>
+          <div className="element-span-row" role="group" aria-label="요소 위치">
+            <strong>위치</strong>
+            {[['top', '기사 위'], ['bottom', '기사 아래']].map(([key, label]) => (
+              <button key={key} type="button"
+                className={(el.place || 'top') === key ? 'on' : ''}
+                aria-pressed={(el.place || 'top') === key}
+                title={`요소를 ${label}에 놓아요`}
+                onClick={() => patchElement(idx, { place: key })}>
+                {label}
+              </button>
+            ))}
           </div>
           {el.type !== 'divider' && (
             <>
@@ -2661,7 +2702,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   // 학부모 조회수는 publicIssues 문서에 쌓인다. 목록·참여 안내를 열 때 읽어 온다.
   useEffect(() => {
     if (!loggedIn || (tab !== 'papers' && tab !== 'invite')) return;
-    const targets = publishedIssues.filter((r) => isPubId(r.pubId) && !r.publicHidden);
+    // 공개 중단 중에도 ready:false 문서에 조회수가 남아 있어 함께 읽는다.
+    const targets = publishedIssues.filter((r) => isPubId(r.pubId));
     if (targets.length === 0) return;
     let alive = true;
     Promise.all(targets.map(async (r) => {
@@ -3265,8 +3307,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     finally { setBusy(false); }
   };
 
-  // 공개 중단 / 재공개 토글: 중단 시 publicIssues를 삭제해 링크를 즉시 막고,
-  // 재공개 시 같은 pubId로 복원한다.
+  // 공개 중단 / 재공개 토글: 중단 시 ready:false로 링크를 즉시 막고
+  // (문서·조회수는 보존), 재공개 시 같은 pubId로 다시 만든다.
   const togglePublicVisibility = async (rec) => {
     if (busy || !isPubId(rec.pubId)) return;
     if (rec.publicHidden) {
@@ -3295,7 +3337,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       }
       setBusy(true);
       try {
-        await deletePublicIssueDocs(rec.pubId);
+        await hidePublicIssueDocs(rec.pubId);
         const nextPublished = publishedIssues.map((r) => (String(r.issue) === String(rec.issue)
           ? { ...r, publicHidden: true } : r));
         await writeDoc(roomRef, { publishedIssues: nextPublished });
@@ -3326,15 +3368,19 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       if (!confirm(`제${issue}호를 삭제할까요?\n`
         + `기사 ${docs.length}건과 발행 기록이 함께 지워지고 되돌릴 수 없어요. `
         + '학부모용 발행신문 링크도 더 이상 열리지 않아요.')) return;
+      // 공개본 정리를 기사보다 먼저 한다. 여기서 실패하면 기사는 그대로
+      // 남아 있어, 기사만 지워지고 발행 기록만 남는 일이 없다.
+      // 공개 중단(publicHidden) 호도 시도한다: 새 방식은 ready:false 문서가
+      // 남아 있어 지워야 하고, 옛 방식(이미 삭제됨)은 없음으로 통과한다.
+      if (isPubId(rec.pubId)) await deletePublicIssueDocs(rec.pubId);
+      try { await deleteDoc(issueSnapshotRef(room.code, issue)); }
+      catch (e) { if (e?.code !== 'not-found') throw e; }
       for (const d of docs) await deleteArticleComments(room.code, d.id);
       for (let i = 0; i < docs.length; i += 400) {
         const batch = writeBatch(db);
         docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
         await batch.commit();
       }
-      if (isPubId(rec.pubId)) await deletePublicIssueDocs(rec.pubId);
-      try { await deleteDoc(issueSnapshotRef(room.code, issue)); }
-      catch (e) { if (e?.code !== 'not-found') throw e; }
       const nextPublished = publishedIssues.filter((r) => String(r.issue) !== issue);
       await writeDoc(roomRef, { publishedIssues: nextPublished });
       onRoomChange({ publishedIssues: nextPublished });
@@ -4424,82 +4470,101 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
     ? Math.round(Math.min(1.15, Math.max(0.32,
         (availWidth - 8) / sheetBaseWidth)) * 100) / 100 : 1;
   const effectiveZoom = zoomMode === 'fit' ? fitZoom : zoomMode;
-  const historySnapshot = () => {
-    // 템플릿 상태는 임시 적용 여부와 관계없이 당시 pageLayouts 전체를
-    // 저장한다. 첫 적용 전(tplOverride=null)에도 되돌릴 값이 있어야
-    // 처음 바꾼 템플릿을 실행 취소할 수 있다.
-    const layouts = settingsOf({ ...room, ...(tplOverride || {}) }).pageLayouts;
-    // 요소 이동·크기 조절도 실행 취소 대상이다. 설정 패널이 열려 있으면
-    // 패널 폼의 요소가 화면 기준이므로 그 값을 저장한다.
-    const elementsNow = settingsOf({
-      ...room, ...(tplOverride || {}),
-      ...(settingsOpen && settingsForm ? settingsForm : {}),
-    }).elements;
-    return {
-      articles: (articles || []).map((a) => ({
-        id: a.id, order: a.order, title: a.title, subtitle: a.subtitle,
-        body: a.body, photoSize: a.photoSize ?? null, photoPos: a.photoPos ?? null,
-        titleScale: titleScaleOf(a), articleSpan: articleSpanOf(a),
-        photoCropX: photoStyleOf(a).cropX, photoCropY: photoStyleOf(a).cropY,
-        photoCropZoom: photoStyleOf(a).cropZoom,
-        photoRadius: photoStyleOf(a).radius, photoFilter: photoStyleOf(a).filter,
-      })),
-      tplOverride: {
-        ...(tplOverride || {}),
-        elements: elementsNow,
+  // 실행 취소는 동작별로 실제 바뀐 문서·필드만 기록한다.
+  // 전체 기사를 저장해 되쓰면, 그 사이 학생이 다시 낸 글이나 다른
+  // 기기에서 고친 내용이 옛 값으로 덮인다. 요소·템플릿 작업은
+  // 기사에 쓰지 않고, 기사 작업은 그 기사·그 필드만 되돌린다.
+  // scope: { articleFields: { [id]: [field, ...] }, roomFields: [key, ...] }
+  const LAYOUT_KEYS = ['pageLayouts', 'templateFirst', 'densityFirst',
+    'columnsFirst', 'templateRest', 'densityRest', 'columnsRest'];
+  const historySnapshot = (scope) => {
+    const articleFields = scope?.articleFields || {};
+    const roomFields = scope?.roomFields || [];
+    const byId = new Map((articles || []).map((a) => [a.id, a]));
+    const snapArticles = Object.entries(articleFields)
+      .filter(([id]) => byId.has(id))
+      .map(([id, fields]) => ({
+        id,
+        // deleteField() 센티넬이 상태에 남아 있으면 없음(null)으로 본다.
+        fields: Object.fromEntries(fields.map((f) => {
+          const v = byId.get(id)[f];
+          return [f, v == null || typeof v === 'object' ? null : v];
+        })),
+      }));
+    let snapRoom = null;
+    if (roomFields.length > 0) {
+      // 템플릿·요소는 임시 적용/설정 패널 폼까지 합친 화면 기준 값을
+      // 저장한다. 첫 템플릿 적용 전에도 되돌릴 pageLayouts가 있어야 한다.
+      const merged = {
+        ...room, ...(tplOverride || {}),
+        ...(settingsOpen && settingsForm ? settingsForm : {}),
+      };
+      const settings = settingsOf(merged);
+      const layouts = settings.pageLayouts;
+      const layoutValues = {
         pageLayouts: layouts,
         templateFirst: layouts[0].template,
         densityFirst: layouts[0].density, columnsFirst: layouts[0].columns,
         templateRest: (layouts[1] || layouts[0]).template,
         densityRest: (layouts[1] || layouts[0]).density,
         columnsRest: (layouts[1] || layouts[0]).columns,
-      },
-    };
+      };
+      snapRoom = Object.fromEntries(roomFields.map((k) => [
+        k, k === 'elements' ? settings.elements
+          : LAYOUT_KEYS.includes(k) ? layoutValues[k]
+            : (merged[k] ?? null),
+      ]));
+    }
+    return { scope: { articleFields, roomFields }, articles: snapArticles, room: snapRoom };
   };
   const syncHistoryCounts = () => setHistoryCounts({
     undo: undoStackRef.current.length, redo: redoStackRef.current.length,
   });
-  const pushHistory = () => {
+  const pushHistory = (scope) => {
     if (!isOwner) return;
-    undoStackRef.current = [...undoStackRef.current.slice(-39), historySnapshot()];
+    undoStackRef.current = [...undoStackRef.current.slice(-39), historySnapshot(scope)];
     redoStackRef.current = [];
     syncHistoryCounts();
   };
   const applyHistory = async (snap) => {
-    const byId = new Map(snap.articles.map((a) => [a.id, a]));
-    setArticles((prev) => (prev || []).map((a) => {
-      const h = byId.get(a.id);
-      if (!h) return a;
-      const next = { ...a, ...h };
-      if (h.photoSize == null) delete next.photoSize;
-      if (h.photoPos == null) delete next.photoPos;
-      return next;
-    }).sort(byOrder));
-    setTplOverride(snap.tplOverride);
-    if (settingsForm && snap.tplOverride?.elements) {
-      setSettingsForm({ ...settingsForm, elements: snap.tplOverride.elements });
+    const byId = new Map((snap.articles || []).map((a) => [a.id, a.fields]));
+    if (byId.size > 0) {
+      setArticles((prev) => (prev || []).map((a) => {
+        const fields = byId.get(a.id);
+        if (!fields) return a;
+        const next = { ...a };
+        Object.entries(fields).forEach(([f, v]) => {
+          if (v == null) delete next[f]; else next[f] = v;
+        });
+        return next;
+      }).sort(byOrder));
     }
-    try {
-      const batch = writeBatch(db);
-      snap.articles.forEach((h) => {
-        batch.update(doc(db, 'rooms', room.code, 'articles', h.id), {
-          order: h.order, title: h.title, subtitle: h.subtitle || '',
-          body: h.body, titleScale: h.titleScale, articleSpan: h.articleSpan,
-          photoCropX: h.photoCropX, photoCropY: h.photoCropY,
-          photoCropZoom: h.photoCropZoom, photoRadius: h.photoRadius,
-          photoFilter: h.photoFilter,
-          photoSize: h.photoSize == null ? deleteField() : h.photoSize,
-          photoPos: h.photoPos == null ? deleteField() : h.photoPos,
+    if (snap.room) {
+      setTplOverride((prev) => ({ ...(prev || {}), ...snap.room }));
+      if (settingsForm && snap.room.elements) {
+        setSettingsForm({ ...settingsForm, elements: snap.room.elements });
+      }
+    }
+    // 문서별로 따로 쓴다. 한 기사가 지워졌거나 거부돼도 나머지는 반영한다.
+    const errors = [];
+    for (const h of snap.articles || []) {
+      try {
+        await updateDoc(doc(db, 'rooms', room.code, 'articles', h.id), {
+          ...Object.fromEntries(Object.entries(h.fields).map(
+            ([f, v]) => [f, v == null ? deleteField() : v])),
           teacherProof: deleteField(),
         });
-      });
-      if (snap.tplOverride) {
-        batch.update(doc(db, 'rooms', room.code),
-          { ...snap.tplOverride, teacherProof: deleteField() });
-      }
-      await batch.commit();
-      if (snap.tplOverride) onRoomChange?.(snap.tplOverride);
-    } catch (e) {
+      } catch (e) { if (e?.code !== 'not-found') errors.push(e); }
+    }
+    if (snap.room) {
+      try {
+        await updateDoc(doc(db, 'rooms', room.code),
+          { ...snap.room, teacherProof: deleteField() });
+        onRoomChange?.(snap.room);
+      } catch (e) { errors.push(e); }
+    }
+    if (errors.length > 0) {
+      const e = errors[0];
       showToast(e?.code === 'permission-denied'
         ? '화면에는 반영했어요. 저장은 새 규칙을 게시한 뒤에 돼요.'
         : `실행 취소 저장 실패: ${e.message}`);
@@ -4509,7 +4574,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
     const snap = undoStackRef.current[undoStackRef.current.length - 1];
     if (!snap) return;
     undoStackRef.current = undoStackRef.current.slice(0, -1);
-    redoStackRef.current = [...redoStackRef.current, historySnapshot()];
+    redoStackRef.current = [...redoStackRef.current, historySnapshot(snap.scope)];
     syncHistoryCounts();
     await applyHistory(snap);
     showToast('실행 취소했어요.');
@@ -4518,7 +4583,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
     const snap = redoStackRef.current[redoStackRef.current.length - 1];
     if (!snap) return;
     redoStackRef.current = redoStackRef.current.slice(0, -1);
-    undoStackRef.current = [...undoStackRef.current, historySnapshot()];
+    undoStackRef.current = [...undoStackRef.current, historySnapshot(snap.scope)];
     syncHistoryCounts();
     await applyHistory(snap);
     showToast('다시 실행했어요.');
@@ -4539,7 +4604,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
     return () => window.removeEventListener('keydown', onKey);
   }); // 매 렌더 최신 기사 상태로 단축키를 건다.
   const saveArticlePatch = async (article, patch, message) => {
-    pushHistory();
+    pushHistory({ articleFields: { [article.id]: Object.keys(patch) } });
     setArticles((prev) => (prev || []).map(
       (a) => (a.id === article.id ? { ...a, ...patch } : a)));
     try {
@@ -4630,7 +4695,9 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   // 자리(slot)에 새 순서를 끼워 넣고 호 전체를 0,10,20…으로 renumber해
   // 숨은 기사(반려·미포함 검토 중)의 상대 위치는 그대로 둔다.
   const reorderShown = async (nextShown) => {
-    pushHistory();
+    pushHistory({
+      articleFields: Object.fromEntries((articles || []).map((a) => [a.id, ['order']])),
+    });
     const shownIds = new Set(nextShown.map((a) => a.id));
     const queue = [...nextShown];
     const nextAll = (articles || []).map((a) => (shownIds.has(a.id) ? queue.shift() : a));
@@ -4650,7 +4717,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   // 미리보기에서 사진 꼭지점을 끌어 바꾼 크기를 저장한다. 화면에 먼저
   // 반영해 쪽 나눔이 바로 다시 계산되고, 기존 photoSize 필드를 재사용한다.
   const resizePhoto = async (article, size) => {
-    pushHistory();
+    pushHistory({ articleFields: { [article.id]: ['photoSize'] } });
     setArticles((prev) => (prev || []).map(
       (a) => (a.id === article.id ? { ...a, photoSize: size } : a)));
     try {
@@ -4661,7 +4728,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   };
 
   const applyTemplate = async (tpl) => {
-    pushHistory();
+    pushHistory({ roomFields: LAYOUT_KEYS });
     const pageIdx = galleryTargetPage;
     const current = settingsOf({ ...room, ...(tplOverride || {}) }).pageLayouts;
     const next = [...current];
@@ -4755,8 +4822,9 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
         : `면 채우기 저장 실패: ${e.message}`);
     }
   };
-  // 빈 구석 채우기 제안: 마지막 면에 요소를 바로 넣는다.
+  // 빈 구석 채우기 제안: 마지막 면 기사 아래 빈 곳에 요소를 바로 넣는다.
   const addFillElement = async (type) => {
+    pushHistory({ roomFields: ['elements'] });
     const label = ELEMENT_TYPES.find(([k]) => k === type)?.[1] || '알림';
     const elements = [...roomSettingsNow.elements, {
       id: `el-${Date.now().toString(36)}-${roomSettingsNow.elements.length}`,
@@ -4765,7 +4833,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
         : type === 'quiz' ? '문제를 입력하세요.' : '내용을 입력하세요.',
       choices: type === 'quiz' ? '보기 1\n보기 2\n보기 3' : '',
       answer: type === 'quiz' ? '정답' : '',
-      span: 'col1', widthPct: null,
+      span: 'col1', widthPct: null, place: 'bottom',
       page: pageCount - 1, order: roomSettingsNow.elements.length * 10,
     }];
     setTplOverride((prev) => ({ ...(prev || {}), elements }));
@@ -4785,7 +4853,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   // 요소 새 필드(span·widthPct·퀴즈 보기/정답)는 elements 목록 안에 있어
   // 규칙의 목록 검증 범위 안이다. 규칙 게시 전이면 화면 적용만 유지한다.
   const saveElements = async (elements, message) => {
-    pushHistory();
+    pushHistory({ roomFields: ['elements'] });
     setTplOverride((prev) => ({ ...(prev || {}), elements }));
     if (settingsForm) setSettingsForm({ ...settingsForm, elements });
     try {
@@ -5374,6 +5442,10 @@ function Sheet({
     const moved = allElements[from];
     // 제자리에서 눌렀다 놓은 경우(자기 위·같은 면)는 아무것도 안 바꾼다.
     if (d.overId === d.id && d.overPage === moved.page) return;
+    // 다른 위치(기사 위/아래) 요소 위에 놓으면 그 위치를 따른다.
+    const overPlace = d.overId && d.overId !== d.id
+      ? allElements.find((e) => e.id === d.overId)?.place : null;
+    const place = overPlace || moved.place || 'top';
     const rest = allElements.filter((e) => e.id !== d.id);
     let insertAt; let page;
     if (d.overId && d.overId !== d.id) {
@@ -5392,7 +5464,7 @@ function Sheet({
         === allElements.slice(0, from).filter((e) => e.page === page).length
       && insertAt === from) return;
     const next = [...rest];
-    next.splice(insertAt, 0, { ...moved, page });
+    next.splice(insertAt, 0, { ...moved, page, place });
     commitElements(next, page !== moved.page
       ? `요소를 ${page + 1}면으로 옮겼어요.` : '요소 순서를 바꿨어요.');
   };
@@ -5421,6 +5493,7 @@ function Sheet({
           const next = {
             ...d, overId: overEl.dataset.elementId, after,
             overPage: Number(overEl.dataset.elementPage),
+            overPlace: overEl.dataset.elementPlace || null,
           };
           elementDragRef.current = next; setElementDrag(next);
           return;
@@ -5536,12 +5609,13 @@ function Sheet({
     }
     return '';
   };
-  const renderElements = (pageIdx, side) => {
-    const items = allElements.filter((e) => e.page === pageIdx);
+  const renderElements = (pageIdx, side, place = 'top') => {
+    const items = allElements.filter(
+      (e) => e.page === pageIdx && (e.place === 'bottom') === (place === 'bottom'));
     if (items.length === 0) return null;
     const columns = side?.columns || 2;
     return (
-      <section className="sheet-elements" aria-label="지면 요소">
+      <section className={`sheet-elements elements-${place}`} aria-label="지면 요소">
         {items.map((el) => {
           const live = elementResizing?.id === el.id ? elementResizing : null;
           const pct = live ? live.widthPct : elementWidthPct(el, columns);
@@ -5549,6 +5623,7 @@ function Sheet({
           const common = {
             'data-element-id': elementsEditable ? el.id : undefined,
             'data-element-page': elementsEditable ? pageIdx : undefined,
+            'data-element-place': elementsEditable ? place : undefined,
             style: { flexBasis: basis, maxWidth: basis },
             onClick: elementsEditable ? (e) => {
               if (e.target.closest('button,input,textarea,select,a')) return;
@@ -5697,7 +5772,7 @@ function Sheet({
               {en ? 'No approved articles in this issue yet.' : '이 호에는 승인된 기사가 없어요.'}
             </p>
           )}
-          {renderElements(pageIdx, side)}
+          {renderElements(pageIdx, side, 'top')}
           {page.lead && renderArticle(page.lead, 'lead', side, fill)}
           {page.general.length > 0 && (
             <div className="columns">
@@ -5741,6 +5816,7 @@ function Sheet({
             </section>
           )}
 
+          {renderElements(pageIdx, side, 'bottom')}
           {pageIdx === totalPages - 1 && settings.editorNote && (
             <section className="editor-note">
               <h3>{en ? "Editor's Note" : '편집장의 말'}</h3>

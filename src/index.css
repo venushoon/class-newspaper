@@ -2730,8 +2730,15 @@ html { scrollbar-gutter: stable; }
   margin-top: calc(14px + var(--fill-gap, 0px));
 }
 .sheet.page-fill .sheet-elements {
-  gap: calc(12px + var(--fill-gap, 0px) * 0.6);
+  /* 가로 간격은 12px 고정: 늘리면 1단(calc(50% - 6px)) 둘이 나란히
+     앉지 못하고 줄바꿈돼 오른쪽 절반이 비고 쪽 나눔 계산과 어긋난다. */
+  column-gap: 12px;
+  row-gap: calc(12px + var(--fill-gap, 0px) * 0.6);
   margin-bottom: calc(18px + var(--fill-gap, 0px));
+}
+.sheet-elements.elements-bottom { margin-top: 18px; margin-bottom: 0; }
+.sheet.page-fill .sheet-elements.elements-bottom {
+  margin-top: calc(18px + var(--fill-gap, 0px)); margin-bottom: 0;
 }
 .sheet.page-fill .album-grid,
 .sheet.page-fill .shorts-grid {
