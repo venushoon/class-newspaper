@@ -1075,7 +1075,7 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
   const [quote, setQuote] = useState(draft.quote || '');
   const [useQuote, setUseQuote] = useState(draft.useQuote === true); // 기본 해제
   const [busy, setBusy] = useState(false);
-  const [resubmitId, setResubmitId] = useState(null); // 반려 기사 수정 중이면 그 기사 id
+  const [resubmitId, setResubmitId] = useState(draft.resubmitId || null); // 반려 기사 수정 중이면 그 기사 id
   const [issueNotice, setIssueNotice] = useState('');
   // 내 기사 상태: 제출할 때 익명 uid를 기사에 저장하고, 같은 uid 기사만
   // 조회한다(규칙이 본인 기사 읽기를 허용). 다른 기기·브라우저에서는
@@ -1093,15 +1093,25 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
       where('uid', '==', myUid));
     return onSnapshot(q, (snap) => {
       setMyArticlesBlocked(false);
-      setMyArticles(snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => byOrder(b, a)));
+      // 태블릿을 함께 쓰면 익명 uid가 같으므로 내 이름의 기사만 보여 준다.
+      const me = (studentName || '이름 없음').trim().slice(0, 20);
+      const mine = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .filter((a) => textOf(a.author) === me)
+        .sort((a, b) => byOrder(b, a));
+      setMyArticles(mine);
+      // 수정 중인 기사가 그새 삭제·승인됐으면 수정 상태를 푼다. 서버에서
+      // 확정되기 전의 화면 값(제출 시도 중)으로는 판단하지 않는다.
+      if (!snap.metadata.hasPendingWrites && !snap.metadata.fromCache) {
+        setResubmitId((cur) => (
+          cur && !mine.some((a) => a.id === cur && a.status === 'rejected') ? null : cur));
+      }
     }, (e) => {
       // 규칙 재게시 전이면 본인 기사 읽기가 막혀 조회 전체가 거부된다.
       console.warn('내 기사 상태 조회 실패:', e?.code || e?.message || e);
       setMyArticlesBlocked(true);
       setMyArticles([]);
     });
-  }, [room.code, myUid]);
+  }, [room.code, myUid, studentName]);
   const seenIssueRef = useRef(String(room.issue));
   const bodyRef = useRef(null);
 
@@ -1115,16 +1125,23 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
   }, [room.issue]);
   useEffect(() => {
     const t = setTimeout(() => {
-      const data = { type, six, title, subtitle, body, photo, photoCaption, quote, useQuote };
+      const data = { type, six, title, subtitle, body, photo, photoCaption, quote, useQuote, resubmitId };
       try { sessionStorage.setItem(draftKey, JSON.stringify(data)); }
       catch {
         try { sessionStorage.setItem(draftKey, JSON.stringify({ ...data, photo: '' })); } catch {}
       }
     }, 500);
     return () => clearTimeout(t);
-  }, [draftKey, type, six, title, subtitle, body, photo, photoCaption, quote, useQuote]);
+  }, [draftKey, type, six, title, subtitle, body, photo, photoCaption, quote, useQuote, resubmitId]);
   const chars = body.replace(/\s/g, '').length;
   const gauge = Math.min(100, (chars / 400) * 100);
+
+  const cancelResubmit = () => {
+    if (!confirm('수정을 그만둘까요? 지금 고치던 글은 지워지고, 반려된 기사는 그대로 남아요.')) return;
+    setResubmitId(null);
+    setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption('');
+    setQuote(''); setUseQuote(false); setSix({});
+  };
 
   const assembleDraft = () => {
     const parts = [six.when, six.where, six.who, six.what, six.how, six.why]
@@ -1198,8 +1215,8 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
             ...payload, rejectReason: deleteField(), photoSize: deleteField(),
           });
         } catch (e) {
-          if (e?.code === 'permission-denied') {
-            throw new Error('다시 제출이 막혔어요. 선생님이 새 규칙을 게시한 뒤에 다시 해 주세요. 쓴 글은 그대로 있어요.');
+          if (e?.code === 'permission-denied' || e?.code === 'not-found') {
+            throw new Error('다시 제출이 막혔어요. 선생님께 알려 주세요. 쓴 글은 그대로 있어요.');
           }
           throw e;
         }
@@ -1271,6 +1288,12 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
           </p>
         )}
         {issueNotice && <p className="hint"><strong>{issueNotice}</strong></p>}
+        {resubmitId && (
+          <p className="hint" role="status">
+            <strong>반려된 기사를 고치는 중이에요.</strong>{' '}
+            <button type="button" onClick={cancelResubmit}>수정 취소</button>
+          </p>
+        )}
         <ol className="steps">
           <li>종류 고르기</li>
           <li>육하원칙</li>
@@ -1431,7 +1454,10 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
             </details>
             {a.status === 'rejected' && (
               <button type="button" className="primary" onClick={() => {
+                if (resubmitId !== a.id && (title.trim() || body.trim() || photo)
+                  && !confirm('지금 쓰던 글이 지워지고 반려된 기사를 불러와요. 계속할까요?')) return;
                 setResubmitId(a.id);
+                setSix({});
                 setType(ARTICLE_TYPES.includes(a.type) ? a.type : ARTICLE_TYPES[0]);
                 setTitle(textOf(a.title));
                 setSubtitle(textOf(a.subtitle));
@@ -1718,7 +1744,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const visibleArticles = articles.filter((a) => issueOf(a, room) === visibleIssue);
   const currentArticles = isPastEdit ? [] : visibleArticles;
   const counts = {
-    all: visibleArticles.length,
+    all: visibleArticles.filter((a) => a.status !== 'rejected').length,
     pending: visibleArticles.filter((a) => a.status === 'pending').length,
     approved: visibleArticles.filter((a) => a.status === 'approved').length,
     rejected: visibleArticles.filter((a) => a.status === 'rejected').length,
@@ -2332,7 +2358,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         )}
         {visibleArticles.length === 0 && <p className="hint">{isPastEdit ? `제${visibleIssue}호에 기사가 없어요.` : <>제{currentIssue}호에 아직 제출된 기사가 없어요. 참여 안내 메뉴에서 코드를 확인해 학생들에게 알려 주세요.</>}</p>}
         {visibleArticles.length > 0 && listedArticles.length === 0 && (
-          <p className="hint">이 상태의 기사가 없어요. 위에서 '전체'를 눌러 보세요.</p>
+          <p className="hint">{statusFilter === 'all'
+            ? "반려한 기사만 있어요. 위에서 '반려'를 눌러 확인하세요."
+            : "이 상태의 기사가 없어요. 위에서 '전체'를 눌러 보세요."}</p>
         )}
         {listedArticles.map((a) => (
           <article key={a.id} className={`article-row ${a.status}`}>
