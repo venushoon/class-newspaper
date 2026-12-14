@@ -804,14 +804,15 @@ export default function App() {
         {view !== 'public' && (
         <nav>
           <button className={view === 'home' ? 'on' : ''} onClick={() => setView('home')}>시작</button>
-          {room && studentName && (
+          {/* 학생 화면(기사 쓰기·내가 쓴 기사)에서는 화면 안 탭 하나만 남긴다.
+              상단에 같은 메뉴를 또 두면 헷갈리고, 선생님 편집·지면 보기는
+              학생에게 보이지 않게 한다. 선생님 편집 진입은 시작 화면에서만. */}
+          {view !== 'write' && view !== 'my' && (
             <>
-              <button className={view === 'write' ? 'on' : ''} onClick={() => setView('write')}>기사 쓰기</button>
-              <button className={view === 'my' ? 'on' : ''} onClick={() => setView('my')}>내가 쓴 기사</button>
+              <button className={view === 'teacher' ? 'on' : ''} onClick={() => setView('teacher')}>선생님 편집</button>
+              <button className={view === 'preview' ? 'on' : ''} disabled={!room} onClick={() => setView('preview')}>지면 보기</button>
             </>
           )}
-          <button className={view === 'teacher' ? 'on' : ''} onClick={() => setView('teacher')}>선생님 편집</button>
-          <button className={view === 'preview' ? 'on' : ''} disabled={!room} onClick={() => setView('preview')}>지면 보기</button>
         </nav>
         )}
         {room && <span className="room-chip">{room.name} 제{room.issue}호</span>}
@@ -1315,12 +1316,14 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
     <main className="write-layout">
       <div className="write-head">
         <nav className="student-tabs" aria-label="학생 메뉴">
-          <button type="button" className={tab === 'write' ? 'on' : ''}
-            aria-current={tab === 'write' ? 'page' : undefined}
-            onClick={() => onTabChange('write')}>기사 쓰기</button>
-          <button type="button" className={tab === 'my' ? 'on' : ''}
-            aria-current={tab === 'my' ? 'page' : undefined}
-            onClick={() => onTabChange('my')}>내가 쓴 기사</button>
+          <span className="student-tabs-inner">
+            <button type="button" className={tab === 'write' ? 'on' : ''}
+              aria-current={tab === 'write' ? 'page' : undefined}
+              onClick={() => onTabChange('write')}>기사 쓰기</button>
+            <button type="button" className={tab === 'my' ? 'on' : ''}
+              aria-current={tab === 'my' ? 'page' : undefined}
+              onClick={() => onTabChange('my')}>내가 쓴 기사</button>
+          </span>
         </nav>
         <h2>{tab === 'my' ? `${studentName} 기자가 쓴 기사` : `${studentName} 기자의 기사 쓰기`}</h2>
         {tab === 'write' && room.acceptingArticles === false && (
