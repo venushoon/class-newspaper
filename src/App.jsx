@@ -4099,6 +4099,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   const undoStackRef = useRef([]);
   const redoStackRef = useRef([]);
   const sheetWrapRef = useRef(null);
+  const previewLayoutRef = useRef(null);
   useEffect(() => { setSize(sizeOf(room.size)); }, [room.size]);
   const showPending = isOwner && includePending && !printApprovedOnly;
 
@@ -4127,16 +4128,26 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   useEffect(() => {
     setPropertyDraft(selectedArticle ? { ...selectedArticle } : null);
   }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 떨림 방지: zoom이 걸린 지면 자체를 재면 배율 변화가 너비 변화로
+  // 되먹임돼 화면이 계속 흔들린다. zoom 없는 바깥 틀 너비를 재고,
+  // 패널 너비(340+간격 20)는 상수로 빼며, 배율은 0.01 단위로 고정한다.
+  const panelOpen = isOwner && (galleryOpen || Boolean(selectedArticle));
   useEffect(() => {
-    const el = sheetWrapRef.current;
+    const el = previewLayoutRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => setWrapWidth(el.clientWidth));
-    ro.observe(el); setWrapWidth(el.clientWidth);
+    const measure = () => {
+      const w = el.clientWidth;
+      setWrapWidth((prev) => (Math.abs(prev - w) < 2 ? prev : w));
+    };
+    const ro = new ResizeObserver(measure);
+    ro.observe(el); measure();
     return () => ro.disconnect();
   }, []);
   const sheetBaseWidth = size === 'A2' ? 980 : size === 'A4' ? 720 : 860;
-  const fitZoom = wrapWidth > 0
-    ? Math.min(1.15, Math.max(0.32, (wrapWidth - 8) / sheetBaseWidth)) : 1;
+  const availWidth = wrapWidth > 0 ? wrapWidth - (panelOpen ? 360 : 0) : 0;
+  const fitZoom = availWidth > 0
+    ? Math.round(Math.min(1.15, Math.max(0.32,
+        (availWidth - 8) / sheetBaseWidth)) * 100) / 100 : 1;
   const effectiveZoom = zoomMode === 'fit' ? fitZoom : zoomMode;
   const historySnapshot = () => ({
     articles: (articles || []).map((a) => ({
@@ -4417,36 +4428,25 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   return (
     <main className={printMode === 'screen' ? 'print-screen' : 'print-paper'}>
       <div className={`row no-print preview-tools tools-${size.toLowerCase()}`}>
-        <label>크기
-          <select value={size} onChange={(e) => setSize(e.target.value)}
-            title="이번 인쇄에만 적용되는 지면 크기예요">
-            <option value="A2">A2 대판</option>
-            <option value="A3">A3 벽신문</option>
-            <option value="A4">A4</option>
-          </select>
-        </label>
-        {isOwner && (
-          <button type="button" role="switch" aria-checked={includePending}
-            className={`pending-toggle${includePending ? ' on' : ''}`}
-            title="검토 중 기사를 배지와 흐림으로 구분해 함께 봐요. 인쇄·PDF와 학생용 신문 보기에는 승인 기사만 나가요"
-            onClick={() => setIncludePending((v) => !v)}>
-            검토 중 포함{pending.length > 0 ? ` (${pending.length})` : ''}
-          </button>
-        )}
-        {isOwner && (
-          <button type="button" aria-expanded={galleryOpen}
-            className={`template-toggle${galleryOpen ? ' on' : ''}`}
-            title="면을 고르고 템플릿 예시를 눌러 그 면 지면 구성을 바꿔요"
-            onClick={() => setGalleryOpen((v) => !v)}>
-            템플릿
-          </button>
-        )}
-        {isOwner && (
-          <>
-            <button type="button" disabled={historyCounts.undo === 0} onClick={undo}
-              title="실행 취소 (Ctrl+Z)">↩ 취소</button>
-            <button type="button" disabled={historyCounts.redo === 0} onClick={redo}
-              title="다시 실행 (Ctrl+Shift+Z)">↪ 다시</button>
+        <span className="tool-group" role="group" aria-label="보기">
+          <span className="tool-group-label">보기</span>
+          <label>크기
+            <select value={size} onChange={(e) => setSize(e.target.value)}
+              title="이번 인쇄에만 적용되는 지면 크기예요">
+              <option value="A2">A2 대판</option>
+              <option value="A3">A3 벽신문</option>
+              <option value="A4">A4</option>
+            </select>
+          </label>
+          {isOwner && (
+            <button type="button" role="switch" aria-checked={includePending}
+              className={`pending-toggle${includePending ? ' on' : ''}`}
+              title="검토 중 기사를 배지와 흐림으로 구분해 함께 봐요. 인쇄·PDF와 학생용 신문 보기에는 승인 기사만 나가요"
+              onClick={() => setIncludePending((v) => !v)}>
+              검토 중 포함{pending.length > 0 ? ` (${pending.length})` : ''}
+            </button>
+          )}
+          {isOwner && (
             <span className="zoom-tools" role="group" aria-label="지면 확대 축소">
               <button type="button" title="축소"
                 onClick={() => setZoomMode(Math.max(0.4, Math.round((effectiveZoom - 0.1) * 10) / 10))}>−</button>
@@ -4457,36 +4457,59 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
               <button type="button" title="확대"
                 onClick={() => setZoomMode(Math.min(1.5, Math.round((effectiveZoom + 0.1) * 10) / 10))}>+</button>
             </span>
-          </>
+          )}
+        </span>
+        {isOwner && (
+          <span className="tool-group" role="group" aria-label="편집">
+            <span className="tool-group-label">편집</span>
+            <button type="button" aria-expanded={galleryOpen}
+              className={`template-toggle${galleryOpen ? ' on' : ''}`}
+              title="면을 고르고 템플릿 예시를 눌러 그 면 지면 구성을 바꿔요"
+              onClick={() => setGalleryOpen((v) => !v)}>
+              템플릿
+            </button>
+            <button type="button" disabled={historyCounts.undo === 0} onClick={undo}
+              title="실행 취소 (Ctrl+Z)">↩ 취소</button>
+            <button type="button" disabled={historyCounts.redo === 0} onClick={redo}
+              title="다시 실행 (Ctrl+Shift+Z)">↪ 다시</button>
+          </span>
         )}
-        <label>PDF
-          <select value={printMode} onChange={(e) => setPrintMode(e.target.value)}
-            title="인쇄용은 여백을 두고, 화면용은 여백을 줄여 PDF로 저장해요">
-            <option value="print">인쇄용</option>
-            <option value="screen">화면용</option>
-          </select>
-        </label>
-        <button type="button" disabled={exportBusy} onClick={exportPng}
-          title="승인 기사만 담긴 1면을 PNG 이미지로 저장해요">
-          {exportBusy ? 'PNG 만드는 중…' : 'PNG 저장'}
-        </button>
-        <button className="primary" onClick={printSheet}
-          title={`승인 기사만 인쇄해요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`}>
-          인쇄 · PDF 저장
-        </button>
-        {isOwner && shown.length > 1 && (
-          <button type="button" className="preview-help"
-            title="기사를 클릭하면 속성 패널이 열리고, 더블클릭하면 지면 위에서 바로 고쳐요. 선택한 기사의 손잡이(⠿)를 끌어 순서를 바꾸고 사진 모서리를 끌면 크기가 바뀌어요">
-            안내
+        <span className="tool-group tool-group-end" role="group" aria-label="내보내기">
+          <span className="tool-group-label">내보내기</span>
+          <label>PDF
+            <select value={printMode} onChange={(e) => setPrintMode(e.target.value)}
+              title="인쇄용은 여백을 두고, 화면용은 여백을 줄여 PDF로 저장해요">
+              <option value="print">인쇄용</option>
+              <option value="screen">화면용</option>
+            </select>
+          </label>
+          <button type="button" disabled={exportBusy} onClick={exportPng}
+            title="승인 기사만 담긴 1면을 PNG 이미지로 저장해요">
+            {exportBusy ? 'PNG 만드는 중…' : 'PNG 저장'}
           </button>
-        )}
-        {onClose && (
-          <button className="preview-close" onClick={onClose}
-            title="열었던 화면으로 돌아가요">닫기</button>
-        )}
+          <button className="primary" onClick={printSheet}
+            title={`승인 기사만 인쇄해요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`}>
+            인쇄 · PDF 저장
+          </button>
+        </span>
+        {(isOwner && shown.length > 1) || onClose ? (
+          <span className="tool-group tool-group-plain" role="group" aria-label="기타">
+            {isOwner && shown.length > 1 && (
+              <button type="button" className="preview-help"
+                title="기사를 클릭하면 속성 패널이 열리고, 더블클릭하면 지면 위에서 바로 고쳐요. 선택한 기사의 점 손잡이를 끌어 순서를 바꾸고 사진 모서리를 끌면 크기가 바뀌어요">
+                안내
+              </button>
+            )}
+            {onClose && (
+              <button className="preview-close" onClick={onClose}
+                title="열었던 화면으로 돌아가요">닫기</button>
+            )}
+          </span>
+        ) : null}
       </div>
       <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
-      <div className={`preview-layout${(galleryOpen || selectedArticle) && isOwner ? ' gallery-open' : ''}`}>
+      <div ref={previewLayoutRef}
+        className={`preview-layout${panelOpen ? ' gallery-open' : ''}`}>
         <div className="preview-sheet-wrap" ref={sheetWrapRef}
           style={{ zoom: isOwner ? effectiveZoom : 1 }}>
           {articles === null
