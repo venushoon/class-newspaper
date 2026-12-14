@@ -305,7 +305,7 @@ async function fetchIssueApprovedArticles(code, issue, noPublished = false) {
     .sort(byOrder);
 }
 
-// 현재 호 발행 공통 흐름: 신문 목록·기사 탭·지면 미리보기가 함께 쓴다.
+// 현재 호 발행 공통 흐름: 기사 검토에서만 실행한다.
 // 검토 중 기사 경고와 확인 창을 거치고, publicIssues 공개본을 분할 생성한 뒤
 // 기자실 문서에 pubId를 포함한 발행 기록을 남기고 다음 호를 연다.
 // 취소·호수 오류면 null, 성공하면 { record, data }를 돌려준다.
@@ -719,8 +719,7 @@ export default function App() {
   const [toast, setToast] = useState('');
   // 기자실 목록에서 발행한 호를 눌러 들어오면 그 호 지면을 바로 연다.
   const [teacherIntent, setTeacherIntent] = useState(null); // {code, archiveIssue, nonce}
-  // 교사 승인 전 미리보기로 들어오면 검토 중 기사 포함 상태로 지면을 연다.
-  const [previewIntent, setPreviewIntent] = useState(null); // {includePending, nonce}
+  const [previewNonce, setPreviewNonce] = useState(0);
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
 
   // 로그인 상태를 구독한다. 학부모 공개 화면에서는 로그인 없이 열람한다.
@@ -892,17 +891,12 @@ export default function App() {
           onRoomDeleted={handleRoomDeleted}
           onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
           showToast={showToast}
-          goPreview={(opts) => {
-            setPreviewIntent({ includePending: Boolean(opts?.includePending), nonce: Date.now() });
-            setView('preview');
-          }}
+          goPreview={() => { setPreviewNonce(Date.now()); setView('preview'); }}
         />
       )}
       {view === 'preview' && room && (
-        <Preview key={previewIntent?.nonce || 'preview'} room={room} authUser={authUser}
-          showToast={showToast}
-          onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
-          initialIncludePending={Boolean(previewIntent?.includePending)} />
+        <Preview key={previewNonce || 'preview'} room={room} authUser={authUser}
+          showToast={showToast} />
       )}
       </ErrorBoundary>
 
@@ -1768,6 +1762,13 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [roomCount, setRoomCount] = useState(null); // 내 기자실 개수(불러온 뒤)
   const [showCreate, setShowCreate] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all'); // all|pending|approved|rejected
+  const [articleLayout, setArticleLayout] = useState(() => {
+    try { return localStorage.getItem('cn-article-layout') === 'grid' ? 'grid' : 'list'; }
+    catch { return 'list'; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('cn-article-layout', articleLayout); } catch {}
+  }, [articleLayout]);
   const [tab, setTab] = useState('papers'); // papers|articles|settings|invite|roster|ai|rooms
   const [issueThumbs, setIssueThumbs] = useState({}); // 호수 -> 썸네일 재료
   const thumbCacheRef = useRef({}); // 호수 -> 썸네일 재료 캐시(탭 재방문 시 재읽기 방지)
@@ -2191,7 +2192,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   };
 
   // 현재 호를 발행 기록으로 남기고 다음 호를 시작한다. 코드·명단은 그대로.
-  // 신문 목록·기사 탭의 발행 버튼이 같은 흐름(publishIssue)을 쓴다.
+  // 발행 실행 버튼은 기사 검토에만 둔다(중복 방지).
   const publishNext = async () => {
     setBusy(true);
     try {
@@ -2611,6 +2612,14 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               </button>
             ))}
           </div>
+          <div className="segmented review-segmented" role="group" aria-label="기사 보기 방식">
+            {[['list', '목록'], ['grid', '그리드']].map(([key, label]) => (
+              <button key={key} type="button"
+                className={articleLayout === key ? 'on' : ''}
+                aria-pressed={articleLayout === key}
+                onClick={() => setArticleLayout(key)}>{label}</button>
+            ))}
+          </div>
         </div>
         {rosterStudents.length > 0 && (
           <p className="hint board-summary">
@@ -2627,6 +2636,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             ? "반려한 기사만 있어요. 위에서 '반려'를 눌러 확인하세요."
             : "이 상태의 기사가 없어요. 위에서 '전체'를 눌러 보세요."}</p>
         )}
+        <div className={`article-list layout-${articleLayout}`}>
         {listedArticles.map((a) => (
           <article key={a.id} className={`article-row ${a.status}`}>
             <div className="article-head">
@@ -2776,16 +2786,13 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             )}
           </article>
         ))}
+        </div>
         {isPastEdit
-          ? <button className="primary big" onClick={() => setArchive(visibleIssue)}>제{visibleIssue}호 지면 보기 · 인쇄</button>
+          ? <button className="primary big" onClick={() => setArchive(visibleIssue)}>제{visibleIssue}호 미리보기</button>
           : (
             <div className="row wrap preview-entry">
-              <button className="primary big" onClick={() => goPreview()}>지면 미리보기 · 인쇄</button>
-              <button className="big pending-preview-btn"
-                onClick={() => goPreview({ includePending: true })}>
-                승인 전 기사 포함 미리보기{counts.pending > 0 ? ` (검토 중 ${counts.pending}건)` : ''}
-              </button>
-              <span className="hint">승인 도장을 찍기 전에 검토 중 기사가 지면에 어떻게 실릴지 봐요. 인쇄·PDF와 학생용 보기에는 승인 기사만 나가요.</span>
+              <button className="primary big" onClick={() => goPreview()}>미리보기</button>
+              <span className="hint">미리보기 화면에서 인쇄와 검토 중 기사 포함을 고를 수 있어요. 인쇄·PDF와 학생용 보기에는 승인 기사만 나가요.</span>
             </div>
           )}
         {!isPastEdit && (
@@ -2901,10 +2908,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           issueThumbs={issueThumbs} currentCounts={currentCounts}
           approvedCountOf={approvedCountOf} isPastEdit={isPastEdit}
           visibleIssue={visibleIssue} busy={busy}
-          countsApproved={counts.approved} lastPublished={lastPublished}
-          showToast={showToast} setLastPublished={setLastPublished}
-          publishNext={publishNext} openIssueEdit={openIssueEdit}
-          goPreview={goPreview} openSettings={openSettings}
+          showToast={showToast}
+          openIssueEdit={openIssueEdit}
+          goPreview={goPreview}
           copyText={copyText} deletePublishedIssue={deletePublishedIssue}
           republishPublicIssue={republishPublicIssue}
           togglePublicVisibility={togglePublicVisibility}
@@ -3181,17 +3187,15 @@ function JoinCodeSettings({ room, authUser, busy, setBusy, showToast, onRoomChan
 }
 
 /* ---------------- 지면 미리보기 · 인쇄 ---------------- */
-function Preview({ room, authUser, showToast, onRoomChange, initialIncludePending = false }) {
+function Preview({ room, authUser, showToast }) {
   const [articles, setArticles] = useState(null); // null=불러오는 중
   const [size, setSize] = useState(sizeOf(room.size));
   // 승인 전 미리보기는 기자실 주인(선생님 구글 계정)만 켤 수 있다.
   // 학생이 지면 보기로 들어오면 승인 기사만 보인다.
   const isOwner = Boolean(authUser && !authUser.isAnonymous
     && room.ownerUid && room.ownerUid === authUser.uid);
-  const [includePending, setIncludePending] = useState(initialIncludePending);
+  const [includePending, setIncludePending] = useState(false);
   const [printApprovedOnly, setPrintApprovedOnly] = useState(false);
-  const [publishBusy, setPublishBusy] = useState(false);
-  const [lastPublished, setLastPublished] = useState(null); // 방금 발행한 호
   useEffect(() => { setSize(sizeOf(room.size)); }, [room.size]);
   const showPending = isOwner && includePending && !printApprovedOnly;
 
@@ -3242,21 +3246,6 @@ function Preview({ room, authUser, showToast, onRoomChange, initialIncludePendin
     else window.print();
   };
 
-  // 지면을 확인한 자리에서 바로 발행한다(선생님만). 발행하면 다음 호가
-  // 열리고, 학부모 링크 복사 패널이 이 화면에 뜬다.
-  const publishNext = async () => {
-    setPublishBusy(true);
-    try {
-      const result = await publishIssue(room, articles, authUser.uid, showToast);
-      if (!result) return;
-      onRoomChange(result.data);
-      setIncludePending(false);
-      setLastPublished(result.record);
-      showToast(`제${result.record.issue}호를 발행했어요. 학부모용 링크를 복사해 보내세요.`);
-    } catch (e) { showToast(`발행 실패: ${e.message}`); }
-    finally { setPublishBusy(false); }
-  };
-
   return (
     <main>
       <div className="row no-print preview-tools">
@@ -3271,29 +3260,17 @@ function Preview({ room, authUser, showToast, onRoomChange, initialIncludePendin
           <button type="button" role="switch" aria-checked={includePending}
             className={`pending-toggle${includePending ? ' on' : ''}`}
             onClick={() => setIncludePending((v) => !v)}>
-            승인 전 기사 포함 미리보기{pending.length > 0 ? ` (검토 중 ${pending.length}건)` : ''}
+            검토 중 기사 포함{pending.length > 0 ? ` (${pending.length}건)` : ''}
           </button>
         )}
         <button className="primary" onClick={printSheet}>인쇄 · PDF 저장</button>
-        {isOwner && (
-          <button className="primary publish-preview-btn"
-            disabled={publishBusy || approved.length === 0} onClick={publishNext}>
-            제{room.issue}호 발행하고 다음 호 시작
-          </button>
-        )}
         <span className="hint">
-          {isOwner && approved.length === 0
-            ? '승인된 기사가 있어야 발행할 수 있어요. 선생님 편집에서 승인 도장을 먼저 찍어 주세요.'
-            : showPending
+          {showPending
               ? '검토 중 기사는 배지와 흐림으로 구분해요. 인쇄·PDF와 학생용 신문 보기에는 승인 기사만 나가요.'
               : `승인된 기사만 보여요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장'을 고르면 돼요.`}
           {' '}인쇄 옵션: 배경 그래픽 켜기 / 여백 최소
         </span>
       </div>
-      {isOwner && lastPublished && (
-        <PublishedLinkBox room={room} record={lastPublished}
-          showToast={showToast} onClose={() => setLastPublished(null)} />
-      )}
       <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
       {articles === null
         ? <p className="hint no-print">신문을 불러오는 중이에요…</p>

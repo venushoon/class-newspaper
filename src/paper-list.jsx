@@ -76,26 +76,22 @@ const PAPER_LIST_PREFS_KEY = 'cn-paper-list-prefs';
 function loadPaperListPrefs() {
   try {
     const v = JSON.parse(localStorage.getItem(PAPER_LIST_PREFS_KEY) || '{}');
-    return {
-      layout: v.layout === 'list' ? 'list' : 'grid',
-      thumb: v.thumb === 'large' ? 'large' : 'small',
-    };
-  } catch { return { layout: 'grid', thumb: 'small' }; }
+    return { layout: v.layout === 'grid' ? 'grid' : 'list' };
+  } catch { return { layout: 'list' }; }
 }
 
 
 export default function PaperList({
   room, roomSettings, currentIssue, publishedIssues, issueThumbs,
   currentCounts, approvedCountOf, isPastEdit, visibleIssue, busy,
-  countsApproved, lastPublished, showToast, setLastPublished,
-  publishNext, openIssueEdit, goPreview, openSettings,
+  showToast, openIssueEdit, goPreview,
   deletePublishedIssue, setArchive, includeCurrent, setIncludeCurrent,
   republishPublicIssue, togglePublicVisibility, createPublicLink,
 }) {
   const [paperPrefs, setPaperPrefs] = useState(loadPaperListPrefs);
   const [paperSearch, setPaperSearch] = useState('');
   const [paperYear, setPaperYear] = useState('');
-  // 보기 방식(그리드/목록·썸네일 크기)은 이 브라우저에 기억한다.
+  // 보기 방식(목록 기본/그리드)은 이 브라우저에 기억한다. 그리드 썸네일은 작게 고정.
   useEffect(() => {
     try { localStorage.setItem(PAPER_LIST_PREFS_KEY, JSON.stringify(paperPrefs)); } catch {}
   }, [paperPrefs]);
@@ -118,8 +114,6 @@ export default function PaperList({
       + `${(thumb?.headlines || []).join(' ')}`;
     return haystack.toLowerCase().includes(paperQuery);
   });
-  const currentApproved = currentCounts?.approved
-    ?? (isPastEdit ? 0 : countsApproved);
 
   return (
 <main className="papers-page">
@@ -147,41 +141,16 @@ export default function PaperList({
           </label>
         )}
         <div className="segmented papers-segmented" role="group" aria-label="목록 보기 방식">
-          {[['grid', '그리드'], ['list', '목록']].map(([key, label]) => (
+          {[['list', '목록'], ['grid', '그리드']].map(([key, label]) => (
             <button key={key} type="button"
               className={paperPrefs.layout === key ? 'on' : ''}
               aria-pressed={paperPrefs.layout === key}
               onClick={() => setPaperPrefs({ ...paperPrefs, layout: key })}>{label}</button>
           ))}
         </div>
-        <div className="segmented papers-segmented" role="group" aria-label="썸네일 크기">
-          {[['small', '썸네일 작게'], ['large', '썸네일 크게']].map(([key, label]) => (
-            <button key={key} type="button"
-              className={paperPrefs.thumb === key ? 'on' : ''}
-              aria-pressed={paperPrefs.thumb === key}
-              onClick={() => setPaperPrefs({ ...paperPrefs, thumb: key })}>{label}</button>
-          ))}
-        </div>
       </div>
     </div>
 
-    <div className="papers-publish">
-      <button className="primary publish-btn"
-        disabled={busy || isPastEdit || currentApproved === 0} onClick={publishNext}>
-        제{currentIssue}호 발행하고 다음 호 시작
-      </button>
-      <p className="hint">
-        {isPastEdit
-          ? `제${visibleIssue}호(지난호) 편집 중에는 발행할 수 없어요. 기사 탭에서 제${currentIssue}호로 돌아간 뒤 발행해 주세요.`
-          : currentApproved === 0
-            ? '승인된 기사가 있어야 발행할 수 있어요. 기사 탭에서 승인 도장을 먼저 찍어 주세요.'
-            : `승인 기사 ${currentApproved}건이 제${currentIssue}호로 발행돼요. 참여번호와 명단은 그대로 두고 다음 호가 시작돼요.`}
-      </p>
-      {lastPublished && (
-        <PublishedLinkBox room={room} record={lastPublished}
-          showToast={showToast} onClose={() => setLastPublished(null)} />
-      )}
-    </div>
 
     {shownPaperCards.length === 0 ? (
       <div className="papers-empty">
@@ -189,7 +158,7 @@ export default function PaperList({
         <button onClick={() => { setPaperSearch(''); setPaperYear(''); }}>전체 보기</button>
       </div>
     ) : (
-      <div className={`paper-grid layout-${paperPrefs.layout} thumb-${paperPrefs.thumb}`}>
+      <div className={`paper-grid layout-${paperPrefs.layout}`}>
         {shownPaperCards.map((card) => {
           const thumb = issueThumbs[String(card.issue)];
           const editingThis = card.current ? !isPastEdit : visibleIssue === String(card.issue);
@@ -197,6 +166,7 @@ export default function PaperList({
             <article key={`${card.current ? 'current' : 'published'}-${card.issue}`}
               className={`paper-card${card.current ? ' current' : ''}`}
               onClick={() => openIssueEdit(card.issue)}>
+              {paperPrefs.layout === 'grid' && (
               <button type="button" className="paper-thumb-button"
                 aria-label={`제${card.issue}호 ${card.current ? '발행 중' : '발행 완료'} 편집 열기`}
                 onClick={(e) => { e.stopPropagation(); openIssueEdit(card.issue); }}>
@@ -231,6 +201,7 @@ export default function PaperList({
                   )}
                 </span>
               </button>
+              )}
               <div className="paper-card-body">
                 <div className="paper-card-head">
                   <strong>제{card.issue}호</strong>
@@ -252,49 +223,58 @@ export default function PaperList({
                 </p>
                 <div className="row wrap paper-card-actions"
                   onClick={(e) => e.stopPropagation()}>
-                  <button className="primary" onClick={() => openIssueEdit(card.issue)}>
-                    {editingThis && isPastEdit ? '편집 중' : '편집'}
-                  </button>
                   {card.current ? (
                     <>
-                      <button onClick={() => goPreview()}>지면 미리보기</button>
-                      <button onClick={openSettings}>설정</button>
+                      <button className="primary" onClick={() => goPreview()}>미리보기</button>
+                      <button onClick={() => openIssueEdit(card.issue)}>
+                        {editingThis && isPastEdit ? '편집 중' : '기사 검토'}
+                      </button>
                     </>
                   ) : (
                     <>
-                      {isPubId(card.pubId) && !card.publicHidden ? (
-                        <>
-                          <button onClick={() => window.open(
-                            parentLink(card.pubId), '_blank', 'noopener,noreferrer')}>
-                            인터넷 신문 보기
-                          </button>
-                          <button onClick={() => copyText(
-                            parentLink(card.pubId),
-                            `제${card.issue}호 학부모용 링크`, showToast)}>
-                            링크 복사
-                          </button>
-                          <button disabled={busy} onClick={() => republishPublicIssue(card)}>
-                            공개본 다시 만들기
-                          </button>
-                          <button disabled={busy} onClick={() => togglePublicVisibility(card)}>
-                            공개 중단
-                          </button>
-                        </>
-                      ) : isPubId(card.pubId) && card.publicHidden ? (
-                        <button className="primary" disabled={busy}
-                          onClick={() => togglePublicVisibility(card)}>
-                          다시 공개
-                        </button>
-                      ) : (
-                        <button disabled={busy} onClick={() => createPublicLink(card)}>
-                          공개 링크 만들기
+                      <button className="primary" onClick={() => setArchive(String(card.issue))}>미리보기</button>
+                      {isPubId(card.pubId) && !card.publicHidden && (
+                        <button onClick={() => copyText(
+                          parentLink(card.pubId),
+                          `제${card.issue}호 학부모용 링크`, showToast)}>
+                          링크 복사
                         </button>
                       )}
-                      <button onClick={() => setArchive(String(card.issue))}>지면 · PDF</button>
+                      <button onClick={() => openIssueEdit(card.issue)}>
+                        {editingThis && isPastEdit ? '편집 중' : '편집'}
+                      </button>
                       <button className="danger" disabled={busy}
                         onClick={() => deletePublishedIssue(card)}>
                         삭제
                       </button>
+                      <details className="paper-more">
+                        <summary>공개 관리</summary>
+                        <div className="row wrap paper-more-actions">
+                          {isPubId(card.pubId) && !card.publicHidden ? (
+                            <>
+                              <button onClick={() => window.open(
+                                parentLink(card.pubId), '_blank', 'noopener,noreferrer')}>
+                                인터넷 신문 보기
+                              </button>
+                              <button disabled={busy} onClick={() => republishPublicIssue(card)}>
+                                공개본 다시 만들기
+                              </button>
+                              <button disabled={busy} onClick={() => togglePublicVisibility(card)}>
+                                공개 중단
+                              </button>
+                            </>
+                          ) : isPubId(card.pubId) && card.publicHidden ? (
+                            <button className="primary" disabled={busy}
+                              onClick={() => togglePublicVisibility(card)}>
+                              다시 공개
+                            </button>
+                          ) : (
+                            <button disabled={busy} onClick={() => createPublicLink(card)}>
+                              공개 링크 만들기
+                            </button>
+                          )}
+                        </div>
+                      </details>
                     </>
                   )}
                 </div>
