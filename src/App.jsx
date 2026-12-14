@@ -1828,6 +1828,58 @@ async function downloadWorkbook(kind) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+/* 사진 크기 숫자 입력: 가로 %를 넣으면 세로는 사진 비율대로 자동 계산해
+   보여 준다(세로 칸은 읽기 전용). 슬라이더·작게/보통/크게/가득 버튼과
+   같은 photoSize 값을 공유해 서로 동기화된다. */
+function PhotoSizeNumberInputs({ editing, setEditing }) {
+  const size = photoSizeOf(editing, 'general');
+  const [text, setText] = useState(String(size));
+  const [ratio, setRatio] = useState(null); // 세로/가로 비율
+  const focusedRef = useRef(false);
+  useEffect(() => { if (!focusedRef.current) setText(String(size)); }, [size]);
+  useEffect(() => {
+    let alive = true;
+    const img = new Image();
+    img.onload = () => {
+      if (alive && img.naturalWidth) setRatio(img.naturalHeight / img.naturalWidth);
+    };
+    img.src = editing.photo;
+    return () => { alive = false; };
+  }, [editing.photo]);
+  const apply = (raw, clamp) => {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return;
+    if (!clamp && (n < PHOTO_SIZE_MIN || n > PHOTO_SIZE_MAX)) return;
+    const v = Math.min(PHOTO_SIZE_MAX, Math.max(PHOTO_SIZE_MIN, Math.round(n)));
+    setEditing({ ...editing, photoSize: v });
+    if (clamp) setText(String(v));
+  };
+  const heightPct = ratio ? Math.round(size * ratio) : null;
+  return (
+    <div className="row wrap photo-size-numbers">
+      <label>가로
+        <input type="number" min={PHOTO_SIZE_MIN} max={PHOTO_SIZE_MAX} step={1}
+          aria-label="사진 가로 크기 퍼센트" value={text}
+          onFocus={() => { focusedRef.current = true; }}
+          onChange={(e) => { setText(e.target.value); apply(e.target.value, false); }}
+          onBlur={(e) => { focusedRef.current = false; apply(e.target.value, true); }}
+          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+        %
+      </label>
+      <span aria-hidden="true">×</span>
+      <label>세로
+        <input type="number" readOnly tabIndex={-1}
+          aria-label="사진 세로 크기 퍼센트 (비율대로 자동)"
+          title="세로는 사진 비율대로 자동 계산돼요"
+          value={heightPct ?? ''} placeholder="자동" />
+        %
+      </label>
+      <span className="hint">
+        가로를 넣으면 세로는 사진 비율대로 자동 계산돼요 ({PHOTO_SIZE_MIN}~{PHOTO_SIZE_MAX}%).
+      </span>
+    </div>
+  );
+}
 function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, initialArchive, initialTab, onRoomDeleted }) {
   const [articles, setArticles] = useState([]);
   const [studentsText, setStudentsText] = useState('');
@@ -2907,6 +2959,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                       aria-label="사진 크기 퍼센트"
                       value={photoSizeOf(editing, 'general')}
                       onChange={(e) => setEditing({ ...editing, photoSize: Number(e.target.value) })} />
+                    <PhotoSizeNumberInputs editing={editing} setEditing={setEditing} />
                     <div className="row wrap photo-size-head">
                       <strong>사진 위치</strong>
                       <span className="hint">
@@ -3425,6 +3478,18 @@ function Preview({ room, authUser, showToast, onClose }) {
     } catch (e) { showToast(`순서 변경 실패: ${e.message}`); }
   };
 
+  // 미리보기에서 사진 꼭지점을 끌어 바꾼 크기를 저장한다. 화면에 먼저
+  // 반영해 쪽 나눔이 바로 다시 계산되고, 기존 photoSize 필드를 재사용한다.
+  const resizePhoto = async (article, size) => {
+    setArticles((prev) => (prev || []).map(
+      (a) => (a.id === article.id ? { ...a, photoSize: size } : a)));
+    try {
+      await updateDoc(doc(db, 'rooms', room.code, 'articles', article.id),
+        { photoSize: size, teacherProof: deleteField() });
+      showToast(`사진 크기를 ${size}%로 바꿨어요.`);
+    } catch (e) { showToast(`사진 크기 변경 실패: ${e.message}`); }
+  };
+
   return (
     <main>
       <div className={`row no-print preview-tools tools-${size.toLowerCase()}`}>
@@ -3449,8 +3514,8 @@ function Preview({ room, authUser, showToast, onClose }) {
           인쇄 · PDF 저장
         </button>
         {isOwner && shown.length > 1 && (
-          <span className="hint drag-hint" title="기사 오른쪽 위 손잡이를 끌어 순서를 바꾸세요. 첫 기사가 머리기사가 돼요">
-            ⠿ 끌어서 순서 바꾸기
+          <span className="hint drag-hint" title="기사 오른쪽 위 손잡이를 끌어 순서를 바꾸세요. 첫 기사가 머리기사가 돼요. 사진 모서리 꼭지점을 끌면 사진 크기가 바뀌어요">
+            ⠿ 끌어서 순서 바꾸기 · 사진 꼭지점 끌면 크기 조절
           </span>
         )}
         {onClose && (
@@ -3463,7 +3528,8 @@ function Preview({ room, authUser, showToast, onClose }) {
         ? <p className="hint no-print">신문을 불러오는 중이에요…</p>
         : <Sheet room={room} issue={String(room.issue)} date={room.date} size={size}
             articles={shown} markPending={showPending}
-            reorderable={isOwner} onReorder={reorderShown} />}
+            reorderable={isOwner} onReorder={reorderShown}
+            onPhotoResize={isOwner ? resizePhoto : null} />}
     </main>
   );
 }
@@ -3549,7 +3615,7 @@ const TYPE_EN = { '학급 소식': 'Class News', '인터뷰': 'Interview', '자�
 function Sheet({
   room, issue, date, size: sizeProp, articles,
   markPending = false, snapshot = null,
-  reorderable = false, onReorder = null,
+  reorderable = false, onReorder = null, onPhotoResize = null,
 }) {
   // 드래그 순서 바꾸기(선생님 미리보기 전용): 기사 오른쪽 위 손잡이를
   // 마우스·터치로 끌어 놓을 위치를 표시하고, 놓으면 새 순서 배열을 넘긴다.
@@ -3619,6 +3685,66 @@ function Sheet({
       aria-label={`'${textOf(a.title, '제목 없음')}' 기사 순서 바꾸기 손잡이`}
       {...dragHandlers(a)}>⠿</button>
   ) : null);
+  // 사진 꼭지점 끌기(선생님 미리보기 전용): 사진 모서리 손잡이를 마우스·
+  // 터치로 끌면 비율을 유지한 채 크기가 바뀌고, 놓으면 저장돼 쪽 나눔이
+  // 다시 계산된다. 순서 손잡이(⠿, 기사 오른쪽 위)와 위치가 겹치지 않는다.
+  const [resizing, setResizing] = useState(null); // {id, size} 끌는 중 미리보기
+  const resizeRef = useRef(null);
+  const clampPhotoSize = (v) => Math.min(
+    PHOTO_SIZE_MAX, Math.max(PHOTO_SIZE_MIN, Math.round(v)));
+  const photoResizeHandlers = (a, kind) => {
+    if (!reorderable || !onPhotoResize) return {};
+    const pos = photoPosOf(a, kind);
+    return {
+      onPointerDown: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        const figure = e.currentTarget.closest('figure');
+        const startW = figure?.getBoundingClientRect().width || 0;
+        const displayPct = photoWidthOf(a, kind);
+        resizeRef.current = {
+          id: a.id, kind, pos, startX: e.clientX, startW,
+          colW: displayPct > 0 ? startW / (displayPct / 100) : startW,
+          size: photoSizeOf(a, kind),
+        };
+        setResizing({ id: a.id, size: resizeRef.current.size });
+      },
+      onPointerMove: (e) => {
+        const r = resizeRef.current;
+        if (!r || r.id !== a.id || !r.colW) return;
+        // 오른쪽 붙은 사진은 왼쪽 아래 꼭지점을 끌므로 방향이 반대다.
+        const dx = r.pos === 'right' ? r.startX - e.clientX : e.clientX - r.startX;
+        const displayPct = ((r.startW + dx) / r.colW) * 100;
+        // 지면 표시 너비 → photoSize 역변환(옆 배치는 30~60%로 눌린 값).
+        const size = clampPhotoSize(r.pos === 'top'
+          ? displayPct : PHOTO_SIZE_MIN + (displayPct - 30) * 2);
+        r.size = size;
+        setResizing({ id: a.id, size });
+      },
+      onPointerUp: () => {
+        const r = resizeRef.current;
+        resizeRef.current = null;
+        setResizing(null);
+        if (r && r.size !== photoSizeOf(a, kind)) onPhotoResize(a, r.size);
+      },
+      onPointerCancel: () => { resizeRef.current = null; setResizing(null); },
+      onKeyDown: (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        const step = e.key === 'ArrowRight' ? 5 : -5;
+        const size = clampPhotoSize(photoSizeOf(a, kind) + step);
+        if (size !== photoSizeOf(a, kind)) onPhotoResize(a, size);
+      },
+    };
+  };
+  const photoResizeHandle = (a, kind) => (reorderable && onPhotoResize && a.photo ? (
+    <button type="button"
+      className={`photo-resize-handle no-print corner-${photoPosOf(a, kind) === 'right' ? 'bl' : 'br'}`}
+      title="끌어서 사진 크기를 바꾸세요 (방향키 ←→도 돼요). 비율은 유지돼요"
+      aria-label={`'${textOf(a.title, '제목 없음')}' 사진 크기 조절 꼭지점`}
+      {...photoResizeHandlers(a, kind)} />
+  ) : null);
   // 발행 스냅샷이 있으면 그 호 설정으로, 없으면(현재 호·옛 호) 기자실 설정으로 그린다.
   const snap = snapshot ? snapshotOf(snapshot) : {};
   const effRoom = { ...room, ...snap };
@@ -3650,10 +3776,17 @@ function Sheet({
       {a.subtitle && <p className={kind === 'lead' ? 'lead-subtitle' : 'subtitle'}>{a.subtitle}</p>}
       <p className="byline">{byline(a.author)}</p>
       {a.photo && (
-        <figure className={`article-photo pos-${photoPosOf(a, kind)}`}
-          style={{ width: `${photoWidthOf(a, kind)}%` }}>
+        <figure className={`article-photo pos-${photoPosOf(a, kind)}${reorderable && onPhotoResize ? ' resizable' : ''}`}
+          style={{
+            width: `${photoWidthOf(
+              resizing?.id === a.id ? { ...a, photoSize: resizing.size } : a, kind)}%`,
+          }}>
           <img src={a.photo} alt={a.photoCaption || a.title} />
           {a.photoCaption && <figcaption>{a.photoCaption}</figcaption>}
+          {resizing?.id === a.id && (
+            <span className="photo-resize-badge no-print">{resizing.size}%</span>
+          )}
+          {photoResizeHandle(a, kind)}
         </figure>
       )}
       {textOf(a.body).split(/\n+/).map((para, i) => (

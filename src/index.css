@@ -1035,6 +1035,16 @@ figure.article-photo.pos-top { float: none; clear: both; }
 .photo-size-head { align-items: center; }
 .photo-size-head .hint { flex: 1 1 180px; min-width: 0; }
 .photo-size-box input[type="range"] { width: 100%; accent-color: var(--stamp); }
+/* 사진 크기 숫자 입력: 가로 % 입력, 세로는 비율대로 자동 표시 */
+.photo-size-numbers { margin: 0; gap: 8px; }
+.photo-size-numbers label {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; margin: 0;
+}
+.photo-size-numbers input {
+  width: 78px; margin-top: 0; padding: 8px 10px; text-align: center;
+}
+.photo-size-numbers input[readonly] { background: #f3ecd7; color: var(--muted); }
+.photo-size-numbers .hint { flex: 1 1 200px; min-width: 0; }
 .photo-size-preview { margin-top: 0; margin-bottom: 0; }
 .photo-size-preview img { width: 100%; display: block; }
 .photo-size-preview figcaption {
@@ -1975,11 +1985,37 @@ main:not(.card) > .hint { color: rgba(255, 253, 240, .85); }
 }
 .drag-handle:hover:not(:disabled) { transform: none; box-shadow: 2px 2px 0 var(--ink); }
 .drag-handle:active:not(:disabled) { cursor: grabbing; transform: none; box-shadow: 1px 1px 0 var(--ink); }
+/* 사진 꼭지점 끌기 손잡이 (선생님 미리보기 화면에서만, 인쇄 제외) */
+.sheet figure.article-photo.resizable { position: relative; }
+.photo-resize-handle {
+  position: absolute; bottom: -6px; z-index: 3;
+  width: 26px; height: 26px; min-height: 26px; padding: 0;
+  background: var(--pencil); border: 2px solid var(--ink); border-radius: 6px;
+  box-shadow: 2px 2px 0 var(--ink);
+  cursor: nwse-resize; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.photo-resize-handle.corner-br { right: -6px; }
+.photo-resize-handle.corner-bl { left: -6px; cursor: nesw-resize; }
+.photo-resize-handle::after {
+  content: ''; position: absolute; inset: 5px;
+  border-right: 2.5px solid var(--ink); border-bottom: 2.5px solid var(--ink);
+}
+.photo-resize-handle.corner-bl::after {
+  border-right: 0; border-left: 2.5px solid var(--ink);
+}
+.photo-resize-handle:hover:not(:disabled) { transform: none; box-shadow: 2px 2px 0 var(--ink); }
+.photo-resize-handle:active:not(:disabled) { transform: none; box-shadow: 1px 1px 0 var(--ink); }
+.photo-resize-badge {
+  position: absolute; top: 6px; left: 6px; z-index: 3;
+  padding: 2px 8px; border-radius: 999px;
+  background: var(--ink); color: #fffdf0;
+  font-family: var(--body); font-size: 13px; font-weight: 700;
+}
 .sheet .drag-source { opacity: .45; outline: 2.5px dashed var(--pen-blue); outline-offset: 3px; }
 .sheet .drop-before { box-shadow: inset 0 4px 0 var(--pen-blue); }
 .sheet .drop-after { box-shadow: inset 0 -4px 0 var(--pen-blue); }
 @media print {
-  .drag-handle { display: none !important; }
+  .drag-handle, .photo-resize-handle, .photo-resize-badge { display: none !important; }
   .issue-sheets.reorderable .lead-article,
   .issue-sheets.reorderable .general-article,
   .issue-sheets.reorderable .shorts-grid article { padding-right: 0; }
