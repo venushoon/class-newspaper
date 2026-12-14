@@ -798,13 +798,18 @@ export default function App() {
   }
 
   return (
-    <div className={`page view-${view}`}>
+    <div className={`page view-${view}${view === 'my' ? ' view-write' : ''}`}>
       <header className="topbar no-print">
         <h1>우리반 신문 만들기</h1>
         {view !== 'public' && (
         <nav>
           <button className={view === 'home' ? 'on' : ''} onClick={() => setView('home')}>시작</button>
-          <button className={view === 'write' ? 'on' : ''} disabled={!room || !studentName} onClick={() => setView('write')}>기사 쓰기</button>
+          {room && studentName && (
+            <>
+              <button className={view === 'write' ? 'on' : ''} onClick={() => setView('write')}>기사 쓰기</button>
+              <button className={view === 'my' ? 'on' : ''} onClick={() => setView('my')}>내가 쓴 기사</button>
+            </>
+          )}
           <button className={view === 'teacher' ? 'on' : ''} onClick={() => setView('teacher')}>선생님 편집</button>
           <button className={view === 'preview' ? 'on' : ''} disabled={!room} onClick={() => setView('preview')}>지면 보기</button>
         </nav>
@@ -817,7 +822,8 @@ export default function App() {
         )}
       </header>
 
-      <ErrorBoundary key={`${view}-${room?.code || 'noroom'}`}>
+      {/* 기사 쓰기·내가 쓴 기사 탭 전환 때 작성 상태가 초기화되지 않게 같은 키 */}
+      <ErrorBoundary key={`${view === 'my' ? 'write' : view}-${room?.code || 'noroom'}`}>
       {view === 'public' && <PublicView pubId={publicId} />}
       {view === 'home' && (
         <Home
@@ -837,12 +843,13 @@ export default function App() {
           onOpenTeacher={() => setView('teacher')}
         />
       )}
-      {view === 'write' && room && studentName && (
+      {(view === 'write' || view === 'my') && room && studentName && (
         <WriteArticle room={room} studentName={studentName} authUser={authUser}
+          tab={view} onTabChange={setView}
           showToast={showToast}
           onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
           onSubmitted={(msg) => showToast(
-            msg || '기사를 제출했어요. 아래 "내 기사 상태"에서 확인할 수 있어요.')} />
+            msg || '기사를 제출했어요. "내가 쓴 기사" 메뉴에서 확인할 수 있어요.')} />
       )}
       {view === 'teacher' && (
         <Teacher
@@ -1064,7 +1071,7 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
 }
 
 /* ---------------- 학생 기사 작성 ---------------- */
-function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onRoomChange }) {
+function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast, onSubmitted, onRoomChange }) {
   // 초안 자동 저장: 메뉴를 옮기거나 새로고침해도 쓴 글이 남는다.
   const draftKey = `cn-draft-${room.code}-${studentName || '이름 없음'}`;
   const [draft] = useState(() => {
@@ -1083,12 +1090,13 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
   const [busy, setBusy] = useState(false);
   const [resubmitId, setResubmitId] = useState(draft.resubmitId || null); // 반려 기사 수정 중이면 그 기사 id
   const [issueNotice, setIssueNotice] = useState('');
-  // 내 기사 상태: 제출할 때 익명 uid를 기사에 저장하고, 같은 uid 기사만
+  // 내가 쓴 기사: 제출할 때 익명 uid를 기사에 저장하고, 같은 uid 기사만
   // 조회한다(규칙이 본인 기사 읽기를 허용). 다른 기기·브라우저에서는
   // 익명 uid가 달라 보이지 않는다.
   const [myUid, setMyUid] = useState(authUser?.uid || '');
   const [myArticles, setMyArticles] = useState(null); // null=불러오는 중
   const [myArticlesBlocked, setMyArticlesBlocked] = useState(false);
+  const [expandedId, setExpandedId] = useState(null); // 내가 쓴 기사: 펼친 기사 하나만
   useEffect(() => {
     if (authUser?.uid) setMyUid(authUser.uid);
     else ensureAnonymousAuth().then((uid) => { if (uid) setMyUid(uid); });
@@ -1113,7 +1121,7 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
       }
     }, (e) => {
       // 규칙 재게시 전이면 본인 기사 읽기가 막혀 조회 전체가 거부된다.
-      console.warn('내 기사 상태 조회 실패:', e?.code || e?.message || e);
+      console.warn('내가 쓴 기사 조회 실패:', e?.code || e?.message || e);
       setMyArticlesBlocked(true);
       setMyArticles([]);
     });
@@ -1147,6 +1155,26 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
     setResubmitId(null);
     setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption('');
     setQuote(''); setUseQuote(false); setSix({});
+  };
+
+  // 반려 기사 수정: 내용을 작성 화면에 채우고 기사 쓰기 탭으로 옮긴다.
+  // 제출하면 새 기사가 아니라 같은 기사가 검토 중으로 바뀐다.
+  const startResubmit = (a) => {
+    if (resubmitId !== a.id && (title.trim() || body.trim() || photo)
+      && !confirm('지금 쓰던 글이 지워지고 반려된 기사를 불러와요. 계속할까요?')) return;
+    setResubmitId(a.id);
+    setSix({});
+    setType(ARTICLE_TYPES.includes(a.type) ? a.type : ARTICLE_TYPES[0]);
+    setTitle(textOf(a.title).slice(0, 60));
+    setSubtitle(textOf(a.subtitle).slice(0, 80));
+    setBody(textOf(a.body).slice(0, 5000));
+    setPhoto(typeof a.photo === 'string' && a.photo.startsWith('data:image/') ? a.photo : '');
+    setPhotoCaption(textOf(a.photoCaption).slice(0, 60));
+    setQuote(textOf(a.quote));
+    setUseQuote(a.useQuote === true);
+    onTabChange('write');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    showToast('반려된 기사를 불러왔어요. 고쳐서 다시 제출해 주세요.');
   };
 
   const assembleDraft = () => {
@@ -1209,7 +1237,7 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
         photo, photoCaption: photoCaption.trim(),
         author: (studentName || '이름 없음').trim().slice(0, 20),
         status: 'pending', issue: freshIssue, order: Date.now(), createdAt: serverTimestamp(),
-        // 내 기사 상태 조회용 본인 uid. 규칙 재게시 전에는 허용 필드가
+        // 내가 쓴 기사 조회용 본인 uid. 규칙 재게시 전에는 허용 필드가
         // 아니라 거부될 수 있어, 그때는 uid를 빼고 다시 낸다(아래 폴백).
         ...(submitUid ? { uid: submitUid } : {}),
       };
@@ -1257,7 +1285,7 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
         }
         if (!done && payload.uid) {
           // 규칙 재게시 전(uid 필드 미허용)이면 uid를 빼고 제출한다.
-          // 기사는 제출되지만 이 기사는 "내 기사 상태"에 보이지 않는다.
+          // 기사는 제출되지만 이 기사는 "내가 쓴 기사"에 보이지 않는다.
           const { uid: _uid, ...withoutUid } = payload;
           const retryIssue = snap2.exists() && validIssueInput(issue2)
             ? issue2 : payload.issue;
@@ -1274,7 +1302,7 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
       setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption('');
       setQuote(''); setUseQuote(false); setSix({});
       onSubmitted(submittedWithoutUid
-        ? '기사를 제출했어요. 다만 선생님이 규칙을 게시하기 전이라 이 기사는 "내 기사 상태"에 보이지 않아요.'
+        ? '기사를 제출했어요. 다만 선생님이 규칙을 게시하기 전이라 이 기사는 "내가 쓴 기사"에 보이지 않아요.'
         : '');
     } catch (e) {
       // 위에서 만든 안내 문구는 그대로, 그 외 오류는 친절한 문구로 바꾼다.
@@ -1286,20 +1314,29 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
   return (
     <main className="write-layout">
       <div className="write-head">
-        <h2>{studentName} 기자의 기사 쓰기</h2>
-        {room.acceptingArticles === false && (
+        <nav className="student-tabs" aria-label="학생 메뉴">
+          <button type="button" className={tab === 'write' ? 'on' : ''}
+            aria-current={tab === 'write' ? 'page' : undefined}
+            onClick={() => onTabChange('write')}>기사 쓰기</button>
+          <button type="button" className={tab === 'my' ? 'on' : ''}
+            aria-current={tab === 'my' ? 'page' : undefined}
+            onClick={() => onTabChange('my')}>내가 쓴 기사</button>
+        </nav>
+        <h2>{tab === 'my' ? `${studentName} 기자가 쓴 기사` : `${studentName} 기자의 기사 쓰기`}</h2>
+        {tab === 'write' && room.acceptingArticles === false && (
           <p className="closed-notice" role="status">
             <strong>지금은 기사 접수가 마감됐어요.</strong>
             선생님이 다시 열어 주시면 제출할 수 있어요. 쓴 글은 지워지지 않으니 화면을 닫지 마세요.
           </p>
         )}
-        {issueNotice && <p className="hint"><strong>{issueNotice}</strong></p>}
-        {resubmitId && (
+        {tab === 'write' && issueNotice && <p className="hint"><strong>{issueNotice}</strong></p>}
+        {tab === 'write' && resubmitId && (
           <p className="hint" role="status">
             <strong>반려된 기사를 고치는 중이에요.</strong>{' '}
             <button type="button" onClick={cancelResubmit}>수정 취소</button>
           </p>
         )}
+        {tab === 'write' && (
         <ol className="steps">
           <li>종류 고르기</li>
           <li>육하원칙</li>
@@ -1307,7 +1344,9 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
           <li>사진</li>
           <li>제출</li>
         </ol>
+        )}
       </div>
+      {tab === 'write' && (
       <div className="write-columns">
       <div className="write-form">
       <section className="card step-card">
@@ -1401,12 +1440,19 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
         </details>
       </aside>
       </div>
-      <section className="card my-articles" aria-label="내 기사 상태">
-        <h3>내 기사 상태</h3>
+      )}
+      {tab === 'my' && (
+      <section className="card my-articles" aria-label="내가 쓴 기사">
+        <div className="my-articles-head">
+          <h3>내가 쓴 기사</h3>
+          {myArticles !== null && !myArticlesBlocked && (
+            <span className="my-articles-count">{myArticles.length}개</span>
+          )}
+        </div>
         {myArticles === null && <p className="hint">내 기사를 불러오는 중이에요…</p>}
         {myArticlesBlocked && (
           <p className="hint">
-            아직 내 기사 상태를 볼 수 없어요. 선생님이 새 규칙을 게시하면
+            아직 내가 쓴 기사를 볼 수 없어요. 선생님이 새 규칙을 게시하면
             제출한 기사의 검토 중·승인·반려 상태가 여기에 보여요.
           </p>
         )}
@@ -1416,75 +1462,78 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
             검토 중·승인·반려 상태가 여기에 보여요.
           </p>
         )}
-        {(myArticles || []).map((a) => (
-          <article key={a.id} className={`my-article-row ${a.status || ''}`}>
-            <div className="article-head">
+        {(myArticles || []).length > 0 && (
+          <p className="hint my-articles-guide">기사 제목을 누르면 내용이 열려요.</p>
+        )}
+        <ul className="my-article-list">
+        {(myArticles || []).map((a) => {
+          const open = expandedId === a.id;
+          return (
+          <li key={a.id} className={`my-article-row ${a.status || ''}`}>
+            <button type="button" className="my-article-toggle"
+              aria-expanded={open}
+              onClick={() => setExpandedId(open ? null : a.id)}>
               <span className={`badge ${a.status || ''}`}>
                 {a.status === 'pending' ? '검토 중'
                   : a.status === 'approved' ? '승인'
                     : a.status === 'rejected' ? '반려' : a.status || '상태 없음'}
               </span>
-              <strong>{textOf(a.title, '제목 없음')}</strong>
-              <span className="hint">
+              <strong className="my-article-title">{textOf(a.title, '제목 없음')}</strong>
+              <span className="my-article-meta">
                 제{issueOf(a, room)}호 · {textOf(a.type, '학급 소식')}
               </span>
-            </div>
-            {a.status === 'rejected' && textOf(a.rejectReason).trim() && (
-              <p className="reject-reason">
-                <strong>선생님 말씀:</strong> {textOf(a.rejectReason).trim()}
-              </p>
-            )}
-            {a.status === 'rejected' && !textOf(a.rejectReason).trim() && (
-              <p className="hint">반려됐어요. 고쳐서 다시 제출해 보세요.</p>
-            )}
-            {a.status === 'approved' && (
-              <p className="hint">승인 도장을 받았어요. 신문에 실려요.</p>
-            )}
-            <details className="my-article-body">
-              <summary>내가 쓴 기사 보기</summary>
-              {textOf(a.subtitle).trim() && <p className="hint">{textOf(a.subtitle)}</p>}
-              <p>{textOf(a.body)}</p>
+              <span className="my-article-open" aria-hidden="true">{open ? '접기 ▴' : '보기 ▾'}</span>
+            </button>
+            {open && (
+            <div className="my-article-detail">
+              {a.status === 'approved' && (
+                <p className="my-article-status">승인 도장을 받았어요. 신문에 실려요.</p>
+              )}
+              {a.status === 'pending' && (
+                <p className="my-article-status">선생님이 보고 있어요.</p>
+              )}
+              {a.status === 'rejected' && textOf(a.rejectReason).trim() && (
+                <p className="reject-reason">
+                  <strong>선생님 말씀:</strong> {textOf(a.rejectReason).trim()}
+                </p>
+              )}
+              {a.status === 'rejected' && !textOf(a.rejectReason).trim() && (
+                <p className="my-article-status">반려됐어요. 고쳐서 다시 제출해 보세요.</p>
+              )}
+              {textOf(a.subtitle).trim() && (
+                <p className="my-article-subtitle">{textOf(a.subtitle)}</p>
+              )}
+              {textOf(a.body).split(/\n+/).filter((para) => para.trim()).map((para, i) => (
+                <p key={i} className="my-article-para">{para}</p>
+              ))}
               {a.useQuote === true && textOf(a.quote).trim() && (
                 <blockquote>{textOf(a.quote)}</blockquote>
               )}
-              {typeof a.photo === 'string' && a.photo.startsWith('data:image/') ? (
+              {typeof a.photo === 'string' && a.photo.startsWith('data:image/') && (
                 <figure>
                   <img src={a.photo} alt="내가 첨부한 사진" />
                   {textOf(a.photoCaption).trim() && (
                     <figcaption>{textOf(a.photoCaption)}</figcaption>
                   )}
                 </figure>
-              ) : (
-                <p className="hint">첨부한 사진이 없어요.</p>
               )}
-            </details>
-            {a.status === 'rejected' && (
-              <button type="button" className="primary" onClick={() => {
-                if (resubmitId !== a.id && (title.trim() || body.trim() || photo)
-                  && !confirm('지금 쓰던 글이 지워지고 반려된 기사를 불러와요. 계속할까요?')) return;
-                setResubmitId(a.id);
-                setSix({});
-                setType(ARTICLE_TYPES.includes(a.type) ? a.type : ARTICLE_TYPES[0]);
-                setTitle(textOf(a.title).slice(0, 60));
-                setSubtitle(textOf(a.subtitle).slice(0, 80));
-                setBody(textOf(a.body).slice(0, 5000));
-                setPhoto(typeof a.photo === 'string' && a.photo.startsWith('data:image/') ? a.photo : '');
-                setPhotoCaption(textOf(a.photoCaption).slice(0, 60));
-                setQuote(textOf(a.quote));
-                setUseQuote(a.useQuote === true);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-                showToast('반려된 기사를 불러왔어요. 고쳐서 다시 제출해 주세요.');
-              }}>
-                수정해서 다시 제출하기
-              </button>
+              {a.status === 'rejected' && (
+                <button type="button" className="primary my-article-resubmit"
+                  onClick={() => startResubmit(a)}>
+                  수정해서 다시 제출하기
+                </button>
+              )}
+            </div>
             )}
-          </article>
-        ))}
+          </li>
+          );
+        })}
+        </ul>
         <p className="hint">
-          내 기사 상태는 이 기기(브라우저)에서 제출한 기사만 보여요.
-          다른 기기에서 낸 기사는 보이지 않아요.
+          이 기기(브라우저)에서 제출한 기사만 보여요.
         </p>
       </section>
+      )}
     </main>
   );
 }
@@ -1799,7 +1848,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       return;
     }
     try {
-      // 반려 사유는 학생 "내 기사 상태"에 보인다. 승인하면 사유를 지운다.
+      // 반려 사유는 학생 "내가 쓴 기사"에 보인다. 승인하면 사유를 지운다.
       await writeDoc(artRef(a.id), status === 'rejected'
         ? { status, rejectReason: rejectReason.trim().slice(0, 300) }
         : { status, rejectReason: deleteField() });
@@ -2421,7 +2470,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             </div>
             {rejecting?.id === a.id && (
               <div className="edit-box reject-box">
-                <label>반려 사유 <span className="label-note">선택 · 학생 "내 기사 상태"에 보여요</span>
+                <label>반려 사유 <span className="label-note">선택 · 학생 "내가 쓴 기사"에 보여요</span>
                   <textarea rows={3} maxLength={300} value={rejecting.reason}
                     ref={(el) => {
                       if (el && !el.dataset.scrolled) {
