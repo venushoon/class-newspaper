@@ -2417,6 +2417,13 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               <div className="edit-box reject-box">
                 <label>반려 사유 <span className="label-note">선택 · 학생 "내 기사 상태"에 보여요</span>
                   <textarea rows={3} maxLength={300} value={rejecting.reason}
+                    ref={(el) => {
+                      if (el && !el.dataset.scrolled) {
+                        el.dataset.scrolled = '1';
+                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        el.focus({ preventScroll: true });
+                      }
+                    }}
                     placeholder="예: 표제가 내용과 달라요. 본문 첫 문장을 제목으로 바꿔 보세요."
                     onChange={(e) => setRejecting({ ...rejecting, reason: e.target.value })} />
                 </label>

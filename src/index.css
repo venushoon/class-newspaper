@@ -217,6 +217,7 @@ textarea { line-height: 1.65; resize: vertical; }
 .polish-box, .edit-box {
   background: #fff6d8; border: 2px dashed #d9a92e; border-radius: 3px;
   padding: 16px; margin-top: 12px; display: grid; gap: 10px;
+  scroll-margin-top: 24px; scroll-margin-bottom: 24px;
 }
 .polish-box p { white-space: pre-wrap; line-height: 1.7; margin: 4px 0; }
 .toast {
