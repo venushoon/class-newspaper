@@ -1622,3 +1622,50 @@ button.big {
   .guide-cta button { width: 100%; }
   .my-article-resubmit { width: 100%; }
 }
+
+/* ============================================================
+   대비 짝 맞추기 (밝은 배경+흰 글자 / 어두운 배경+검은 글자 방지)
+   - 기자실 카드(.rooms-card) 안 내용물(계정 표시·내 기자실 목록·
+     기자실 카드·발행호 칩·삭제 버튼)은 칠판 기준 분필색으로
+     설계돼 있는데 카드 배경만 밝은 종이색이라 글자가 안 보였다.
+     카드 배경을 칠판색으로 맞춰 배경·글자색이 항상 짝을 이루게 한다.
+   ============================================================ */
+.rooms-card {
+  background: var(--board-deep); color: var(--chalk);
+  border-color: rgba(255, 253, 240, .35); color-scheme: dark;
+}
+.rooms-card::before { background: rgba(255, 253, 240, .35); }
+.rooms-card .role-tag {
+  background: transparent; color: var(--chalk); border-color: var(--chalk);
+}
+.rooms-card h2 { color: var(--chalk); text-decoration-color: var(--pencil); }
+.rooms-card h3 { color: var(--chalk); }
+.rooms-card .hint { color: rgba(255, 253, 240, .78); }
+.rooms-card input, .rooms-card select, .rooms-card textarea {
+  background: rgba(255, 253, 240, .08); color: var(--chalk);
+  border-color: rgba(255, 253, 240, .45);
+}
+.rooms-card select option { color: var(--ink); }
+.rooms-card .primary { background: var(--chalk); color: var(--ink); }
+.rooms-card > .primary { width: 100%; }
+.rooms-card :focus-visible {
+  outline-color: var(--pencil); box-shadow: 0 0 0 6px rgba(255, 197, 61, .35);
+}
+/* 어두운 칠판 카드 공통: 날짜 칸 아이콘·placeholder도 어두운 배경에 맞춘다 */
+.role-teacher, .teacher-login { color-scheme: dark; }
+.role-teacher input::placeholder, .teacher-login input::placeholder,
+.rooms-card input::placeholder, .rooms-card textarea::placeholder {
+  color: rgba(255, 253, 240, .55);
+}
+/* 카드 밖(칠판 배경) 맨몸 안내문: 지면 불러오는 중 등 */
+main:not(.card) > .hint { color: rgba(255, 253, 240, .85); }
+
+@media print {
+  /* 인쇄하면 배경색이 빠지므로 어두운 카드의 흰 글자가 사라지지 않게
+     카드 안 글자는 검정으로 강제한다(지면 .sheet는 카드 밖이라 영향 없음) */
+  .card { background: #fff !important; color: #000 !important; }
+  .card * { color: #000 !important; border-color: #888 !important; }
+  .card input, .card select, .card textarea, .card button {
+    background: #fff !important;
+  }
+}
