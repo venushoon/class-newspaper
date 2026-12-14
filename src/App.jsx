@@ -15,8 +15,8 @@ import {
   makeRoomCode, todaySeoul, compressPhoto,
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
   photoSizeOf, hasManualPhotoSize, PHOTO_SIZE_MIN, PHOTO_SIZE_MAX,
-  photoPosOf, hasManualPhotoPos, photoWidthOf,
-  densityOf, columnsOf, layoutOf,
+  photoPosOf, hasManualPhotoPos, photoWidthOf, photoSideWidthOf,
+  densityOf, columnsOf, layoutOf, TEMPLATES, templateOf, hasTemplate,
 } from './lib.js';
 
 const ARTICLE_TYPES = ['학급 소식', '인터뷰', '자유 기사'];
@@ -65,6 +65,8 @@ const snapshotOf = (r) => {
   if ([2, 3].includes(Number(r?.columnsFirst))) snap.columnsFirst = Number(r.columnsFirst);
   if (['roomy', 'normal', 'compact'].includes(r?.densityRest)) snap.densityRest = r.densityRest;
   if ([2, 3].includes(Number(r?.columnsRest))) snap.columnsRest = Number(r.columnsRest);
+  if (hasTemplate(r?.templateFirst)) snap.templateFirst = r.templateFirst;
+  if (hasTemplate(r?.templateRest)) snap.templateRest = r.templateRest;
   if (typeof r?.publisher === 'string') snap.publisher = r.publisher.slice(0, 60);
   if (typeof r?.editorName === 'string') snap.editorName = r.editorName.slice(0, 40);
   if (typeof r?.editorNote === 'string') snap.editorNote = r.editorNote.slice(0, 1000);
@@ -103,6 +105,8 @@ const settingsOf = (room) => ({
   columnsFirst: columnsOf(room?.columnsFirst),
   densityRest: densityOf(room?.densityRest),
   columnsRest: columnsOf(room?.columnsRest),
+  templateFirst: hasTemplate(room?.templateFirst) ? room.templateFirst : 'classic',
+  templateRest: hasTemplate(room?.templateRest) ? room.templateRest : 'classic',
 });
 // 참여번호: 선생님이 직접 정한다(영어·한글·숫자·특수기호 혼합, 공백 없이 4~20자).
 // 기자실 문서 ID(내부 번호)와 분리해 joinCodes 매핑으로 조회하므로, 참여번호를
@@ -262,6 +266,8 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
     columnsFirst: columnsOf(record.columnsFirst),
     densityRest: densityOf(record.densityRest),
     columnsRest: columnsOf(record.columnsRest),
+    templateFirst: hasTemplate(record.templateFirst) ? record.templateFirst : 'classic',
+    templateRest: hasTemplate(record.templateRest) ? record.templateRest : 'classic',
     ready: false,
     updatedAt: serverTimestamp(),
   };
@@ -272,7 +278,8 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
     // 레이아웃만 빼고 다시 써서 발행 자체는 막히지 않게 한다(기본 배치).
     if (e?.code !== 'permission-denied') throw e;
     const {
-      densityFirst, columnsFirst, densityRest, columnsRest, ...restMeta
+      densityFirst, columnsFirst, densityRest, columnsRest,
+      templateFirst, templateRest, ...restMeta
     } = pubMeta;
     await setDoc(pubRef, restMeta);
   }
@@ -372,6 +379,7 @@ async function publishIssue(room, articles, ownerUid, showToast) {
     editorName: snapSettings.editorName, editorNote: snapSettings.editorNote,
     densityFirst: snapSettings.densityFirst, columnsFirst: snapSettings.columnsFirst,
     densityRest: snapSettings.densityRest, columnsRest: snapSettings.columnsRest,
+    templateFirst: snapSettings.templateFirst, templateRest: snapSettings.templateRest,
   };
   const pubId = await writePublicIssueSnapshot({
     ownerUid,
@@ -948,6 +956,7 @@ export default function App() {
       {view === 'preview' && room && (
         <Preview key={previewNonce || 'preview'} room={room} authUser={authUser}
           showToast={showToast}
+          onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
           onClose={() => { setTeacherMount((n) => n + 1); setView('teacher'); }} />
       )}
       </ErrorBoundary>
@@ -2605,6 +2614,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         columnsFirst: columnsOf(pastRecord.columnsFirst ?? roomSettings.columnsFirst),
         densityRest: densityOf(pastRecord.densityRest ?? roomSettings.densityRest),
         columnsRest: columnsOf(pastRecord.columnsRest ?? roomSettings.columnsRest),
+        templateFirst: hasTemplate(pastRecord.templateFirst)
+          ? pastRecord.templateFirst : roomSettings.templateFirst,
+        templateRest: hasTemplate(pastRecord.templateRest)
+          ? pastRecord.templateRest : roomSettings.templateRest,
         acceptingArticles: roomSettings.acceptingArticles,
       });
     } else {
@@ -2634,6 +2647,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           editorNote: f.editorNote.trim().slice(0, 1000),
           densityFirst: densityOf(f.densityFirst), columnsFirst: columnsOf(f.columnsFirst),
           densityRest: densityOf(f.densityRest), columnsRest: columnsOf(f.columnsRest),
+          templateFirst: hasTemplate(f.templateFirst) ? f.templateFirst : 'classic',
+          templateRest: hasTemplate(f.templateRest) ? f.templateRest : 'classic',
         }
         : r));
       setBusy(true);
@@ -2670,6 +2685,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       editorNote: f.editorNote.trim().slice(0, 1000),
       densityFirst: densityOf(f.densityFirst), columnsFirst: columnsOf(f.columnsFirst),
       densityRest: densityOf(f.densityRest), columnsRest: columnsOf(f.columnsRest),
+      templateFirst: hasTemplate(f.templateFirst) ? f.templateFirst : 'classic',
+      templateRest: hasTemplate(f.templateRest) ? f.templateRest : 'classic',
       acceptingArticles: f.acceptingArticles,
     };
     setBusy(true);
@@ -2685,11 +2702,12 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       if (e?.code === 'permission-denied') {
         try {
           const {
-            densityFirst, columnsFirst, densityRest, columnsRest, ...restData
+            densityFirst, columnsFirst, densityRest, columnsRest,
+            templateFirst, templateRest, ...restData
           } = data;
           await writeDoc(roomRef, restData);
           onRoomChange(restData);
-          showToast('설정을 저장했어요. 다만 지면 레이아웃은 새 규칙을 게시한 뒤에 저장돼요.');
+          showToast('설정을 저장했어요. 다만 템플릿·지면 레이아웃은 새 규칙을 게시한 뒤에 저장돼요.');
           return;
         } catch { /* 아래 실패 안내로 */ }
       }
@@ -3286,29 +3304,38 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           </div>
           <p className="hint">지면은 고른 크기의 비율로 짜이고, 인쇄 창에서 그 크기로 맞춰 인쇄해요. A2는 대판이라 한 면에 기사가 더 많이 들어가요.</p>
 
-          <h3>지면 레이아웃</h3>
-          <p className="hint">밀도는 글자 크기·줄 간격·여백을 함께 바꿔요. 1면과 2면 이후를 따로 정할 수 있어요(예: 1면은 여유 있게, 2면부터는 촘촘하게). 발행하면 그 호 설정으로 저장돼 지난호는 그때 모습으로 남아요.</p>
-          {[['densityFirst', 'columnsFirst', '1면'], ['densityRest', 'columnsRest', '2면부터']].map(([dKey, cKey, label]) => (
-            <div key={dKey} className="layout-row">
-              <strong>{label}</strong>
-              <div className="segmented" role="group" aria-label={`${label} 밀도`}>
-                {[['roomy', '여유 있게'], ['normal', '보통'], ['compact', '촘촘하게']].map(([key, text]) => (
-                  <button key={key} type="button"
-                    className={settingsForm[dKey] === key ? 'on' : ''}
-                    aria-pressed={settingsForm[dKey] === key}
-                    onClick={() => setSettingsForm({ ...settingsForm, [dKey]: key })}>{text}</button>
-                ))}
+          <h3>지면 템플릿</h3>
+          <p className="hint">
+            템플릿은 미리보기 화면의 '템플릿' 버튼에서 예시를 보고 골라요.
+            지금 1면은 <strong>{templateOf(settingsForm.templateFirst).name}</strong>,
+            2면부터는 <strong>{templateOf(settingsForm.templateRest).name}</strong>이에요.
+            발행하면 그 호 템플릿으로 저장돼 지난호는 그때 모습으로 남아요.
+          </p>
+          <details className="layout-details">
+            <summary>세부 조절 (밀도 · 단 수)</summary>
+            <p className="hint">템플릿을 고르면 밀도와 단 수가 함께 정해져요. 여기서만 따로 바꿀 수도 있어요.</p>
+            {[['densityFirst', 'columnsFirst', '1면'], ['densityRest', 'columnsRest', '2면부터']].map(([dKey, cKey, label]) => (
+              <div key={dKey} className="layout-row">
+                <strong>{label}</strong>
+                <div className="segmented" role="group" aria-label={`${label} 밀도`}>
+                  {[['roomy', '여유 있게'], ['normal', '보통'], ['compact', '촘촘하게']].map(([key, text]) => (
+                    <button key={key} type="button"
+                      className={settingsForm[dKey] === key ? 'on' : ''}
+                      aria-pressed={settingsForm[dKey] === key}
+                      onClick={() => setSettingsForm({ ...settingsForm, [dKey]: key })}>{text}</button>
+                  ))}
+                </div>
+                <div className="segmented" role="group" aria-label={`${label} 일반 기사 단 수`}>
+                  {[2, 3].map((n) => (
+                    <button key={n} type="button"
+                      className={settingsForm[cKey] === n ? 'on' : ''}
+                      aria-pressed={settingsForm[cKey] === n}
+                      onClick={() => setSettingsForm({ ...settingsForm, [cKey]: n })}>{n}단</button>
+                  ))}
+                </div>
               </div>
-              <div className="segmented" role="group" aria-label={`${label} 일반 기사 단 수`}>
-                {[2, 3].map((n) => (
-                  <button key={n} type="button"
-                    className={settingsForm[cKey] === n ? 'on' : ''}
-                    aria-pressed={settingsForm[cKey] === n}
-                    onClick={() => setSettingsForm({ ...settingsForm, [cKey]: n })}>{n}단</button>
-                ))}
-              </div>
-            </div>
-          ))}
+            ))}
+          </details>
 
           <button className="primary big" disabled={busy} onClick={saveSettings}>설정 저장</button>
         </main>
@@ -3467,8 +3494,153 @@ function JoinCodeSettings({ room, authUser, busy, setBusy, showToast, onRoomChan
   );
 }
 
+/* ---------------- 템플릿 갤러리 ----------------
+   미리보기 옆 패널에서 템플릿 예시 카드를 눌러 지면 구성을 바꾼다.
+   카드 썸네일은 실제 지면 모양을 축소한 미니 목업(제호·기사 칸·사진 칸)이다. */
+function TemplateThumb({ tpl }) {
+  const line = (w, key) => <span key={key} className="tt-line" style={{ width: w }} />;
+  const lines = (n, seed) => Array.from({ length: n }, (_, i) => line(`${88 - ((i + seed) % 3) * 14}%`, i));
+  const article = (key, { photo = null, title = '72%', n = 3, seed = 0 } = {}) => (
+    <div key={key} className="tt-article">
+      <span className="tt-title" style={{ width: title }} />
+      {photo === 'top' && <span className="tt-photo tt-photo-top" />}
+      {photo === 'left' && <span className="tt-photo tt-photo-left" />}
+      {photo === 'right' && <span className="tt-photo tt-photo-right" />}
+      {lines(n, seed)}
+    </div>
+  );
+  let body;
+  if (tpl.mode === 'album') {
+    body = (
+      <div className="tt-album">
+        {Array.from({ length: 6 }, (_, i) => (
+          <div key={i} className="tt-album-cell">
+            <span className="tt-photo tt-photo-cell" />
+            <span className="tt-title" style={{ width: '80%' }} />
+            {line('60%', 'c')}
+          </div>
+        ))}
+      </div>
+    );
+  } else if (tpl.mode === 'briefs') {
+    body = (
+      <div className="tt-grid3">
+        {Array.from({ length: 6 }, (_, i) => article(i, { title: '64%', n: 3, seed: i }))}
+      </div>
+    );
+  } else if (tpl.mode === 'mix') {
+    body = (
+      <>
+        {article('lead', { photo: 'right', title: '58%', n: 4 })}
+        <div className="tt-album tt-album-row">
+          {Array.from({ length: 3 }, (_, i) => (
+            <div key={i} className="tt-album-cell">
+              <span className="tt-photo tt-photo-cell" />
+              <span className="tt-title" style={{ width: '80%' }} />
+            </div>
+          ))}
+        </div>
+      </>
+    );
+  } else if (tpl.mode === 'poster' || tpl.mode === 'leadfull') {
+    body = (
+      <>
+        <div className="tt-article">
+          <span className="tt-title tt-title-huge" style={{ width: '92%' }} />
+          <span className="tt-photo tt-photo-hero" />
+          {lines(tpl.mode === 'poster' ? 2 : 5, 1)}
+        </div>
+        {tpl.mode === 'poster' && (
+          <div className="tt-grid3">
+            {Array.from({ length: 3 }, (_, i) => article(i, { title: '66%', n: 2, seed: i }))}
+          </div>
+        )}
+      </>
+    );
+  } else if (tpl.mode === 'interview' || tpl.mode === 'home') {
+    body = (
+      <>
+        {article('lead', { photo: 'right', title: '62%', n: 3 })}
+        {tpl.mode === 'interview' && <span className="tt-quote" />}
+        {article('a', { title: '54%', n: 4, seed: 2 })}
+        {article('b', { title: '48%', n: 3, seed: 1 })}
+      </>
+    );
+  } else {
+    const cols = tpl.columns === 3 ? 'tt-grid3' : 'tt-grid2';
+    body = (
+      <>
+        {article('lead', {
+          photo: tpl.photoPos === 'left' ? 'left' : tpl.photoPos === 'right' ? 'right' : 'top',
+          title: tpl.mode === 'magazine' ? '84%' : '62%',
+          n: tpl.mode === 'magazine' ? 2 : 3,
+        })}
+        <div className={cols}>
+          {Array.from({ length: tpl.columns === 3 ? 3 : 2 }, (_, i) => article(i, {
+            photo: tpl.photoPos === 'left' ? 'left'
+              : tpl.photoPos === 'right' ? 'right'
+                : tpl.mode === 'magazine' ? 'top' : null,
+            title: '70%', n: tpl.density === 'compact' ? 5 : 3, seed: i,
+          }))}
+        </div>
+      </>
+    );
+  }
+  return (
+    <span className={`tpl-thumb mode-${tpl.mode} density-${tpl.density}${tpl.colorMode === 'mono' ? ' mono' : ''}`}
+      aria-hidden="true">
+      <span className="tt-masthead" />
+      <span className="tt-rule" />
+      {body}
+    </span>
+  );
+}
+
+function TemplateGallery({ target, setTarget, selectedFirst, selectedRest, onApply, onClose }) {
+  const selected = target === 'first' ? selectedFirst : selectedRest;
+  return (
+    <aside className="template-gallery no-print" aria-label="지면 템플릿 갤러리">
+      <div className="template-gallery-head">
+        <strong>템플릿</strong>
+        <span className="hint">예시를 눌러 바로 적용해요</span>
+        <button type="button" className="template-gallery-close" onClick={onClose}
+          aria-label="템플릿 갤러리 닫기">닫기</button>
+      </div>
+      <div className="segmented template-target" role="group" aria-label="템플릿 적용 면">
+        {[['first', '1면'], ['rest', '2면부터']].map(([key, label]) => (
+          <button key={key} type="button" className={target === key ? 'on' : ''}
+            aria-pressed={target === key} onClick={() => setTarget(key)}>
+            {label}
+            <small>{templateOf(key === 'first' ? selectedFirst : selectedRest).name}</small>
+          </button>
+        ))}
+      </div>
+      <div className="template-grid">
+        {TEMPLATES.map((tpl) => (
+          <button key={tpl.id} type="button"
+            className={`template-card${selected === tpl.id ? ' on' : ''}`}
+            aria-pressed={selected === tpl.id}
+            title={`${target === 'first' ? '1면' : '2면부터'}에 '${tpl.name}' 템플릿을 적용해요`}
+            onClick={() => onApply(tpl)}>
+            <TemplateThumb tpl={tpl} />
+            <span className="template-card-name">
+              {tpl.name}
+              {selected === tpl.id && <span className="template-card-check">적용 중</span>}
+            </span>
+            <span className="template-card-desc">{tpl.desc}</span>
+          </button>
+        ))}
+      </div>
+      <p className="hint">
+        1면과 2면부터를 따로 고를 수 있어요. 예: 1면 정통 신문, 2면부터 활동사진 앨범.
+        발행하면 그 호 템플릿으로 저장돼요.
+      </p>
+    </aside>
+  );
+}
+
 /* ---------------- 지면 미리보기 · 인쇄 ---------------- */
-function Preview({ room, authUser, showToast, onClose }) {
+function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   const [articles, setArticles] = useState(null); // null=불러오는 중
   const [size, setSize] = useState(sizeOf(room.size));
   // 승인 전 미리보기는 기자실 주인(선생님 구글 계정)만 켤 수 있다.
@@ -3476,6 +3648,11 @@ function Preview({ room, authUser, showToast, onClose }) {
   const isOwner = Boolean(authUser && !authUser.isAnonymous
     && room.ownerUid && room.ownerUid === authUser.uid);
   const [includePending, setIncludePending] = useState(false);
+  // 템플릿 갤러리: 카드 클릭 즉시 미리보기에 적용하고 기자실 설정에 저장한다.
+  // 저장 실패(규칙 게시 전)여도 화면 적용은 유지하고 안내한다.
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [galleryTarget, setGalleryTarget] = useState('first'); // first | rest
+  const [tplOverride, setTplOverride] = useState(null);
   const [printApprovedOnly, setPrintApprovedOnly] = useState(false);
   useEffect(() => { setSize(sizeOf(room.size)); }, [room.size]);
   const showPending = isOwner && includePending && !printApprovedOnly;
@@ -3559,6 +3736,33 @@ function Preview({ room, authUser, showToast, onClose }) {
     } catch (e) { showToast(`사진 크기 변경 실패: ${e.message}`); }
   };
 
+  const applyTemplate = async (tpl) => {
+    const isFirst = galleryTarget === 'first';
+    const data = isFirst
+      ? { templateFirst: tpl.id, densityFirst: tpl.density, columnsFirst: tpl.columns }
+      : { templateRest: tpl.id, densityRest: tpl.density, columnsRest: tpl.columns };
+    setTplOverride((prev) => ({ ...(prev || {}), ...data }));
+    try {
+      await updateDoc(doc(db, 'rooms', room.code), { ...data, teacherProof: deleteField() });
+      onRoomChange?.(data);
+      showToast(`${isFirst ? '1면' : '2면부터'} 템플릿을 '${tpl.name}'으로 바꿨어요.`);
+    } catch (e) {
+      if (e?.code === 'permission-denied') {
+        // 템플릿 필드 규칙 게시 전: 밀도·단 수만이라도 저장해 본다.
+        const { templateFirst, templateRest, ...restData } = data;
+        try {
+          await updateDoc(doc(db, 'rooms', room.code),
+            { ...restData, teacherProof: deleteField() });
+          onRoomChange?.(restData);
+        } catch { /* 화면 적용만 유지 */ }
+        showToast('템플릿을 화면에 적용했어요. 저장은 새 규칙을 게시한 뒤에 돼요.');
+      } else {
+        showToast(`템플릿 저장 실패: ${e.message}`);
+      }
+    }
+  };
+  const roomSettingsNow = settingsOf({ ...room, ...(tplOverride || {}) });
+
   return (
     <main>
       <div className={`row no-print preview-tools tools-${size.toLowerCase()}`}>
@@ -3578,6 +3782,14 @@ function Preview({ room, authUser, showToast, onClose }) {
             검토 중 포함{pending.length > 0 ? ` (${pending.length})` : ''}
           </button>
         )}
+        {isOwner && (
+          <button type="button" aria-expanded={galleryOpen}
+            className={`template-toggle${galleryOpen ? ' on' : ''}`}
+            title="템플릿 예시를 보고 눌러서 지면 구성을 바꿔요"
+            onClick={() => setGalleryOpen((v) => !v)}>
+            템플릿
+          </button>
+        )}
         <button className="primary" onClick={printSheet}
           title={`승인 기사만 인쇄해요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`}>
           인쇄 · PDF 저장
@@ -3593,12 +3805,23 @@ function Preview({ room, authUser, showToast, onClose }) {
         )}
       </div>
       <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
-      {articles === null
-        ? <p className="hint no-print">신문을 불러오는 중이에요…</p>
-        : <Sheet room={room} issue={String(room.issue)} date={room.date} size={size}
-            articles={shown} markPending={showPending}
-            reorderable={isOwner} onReorder={reorderShown}
-            onPhotoResize={isOwner ? resizePhoto : null} />}
+      <div className={`preview-layout${galleryOpen && isOwner ? ' gallery-open' : ''}`}>
+        <div className="preview-sheet-wrap">
+          {articles === null
+            ? <p className="hint no-print">신문을 불러오는 중이에요…</p>
+            : <Sheet room={{ ...room, ...(tplOverride || {}) }}
+                issue={String(room.issue)} date={room.date} size={size}
+                articles={shown} markPending={showPending}
+                reorderable={isOwner} onReorder={reorderShown}
+                onPhotoResize={isOwner ? resizePhoto : null} />}
+        </div>
+        {galleryOpen && isOwner && (
+          <TemplateGallery target={galleryTarget} setTarget={setGalleryTarget}
+            selectedFirst={roomSettingsNow.templateFirst}
+            selectedRest={roomSettingsNow.templateRest}
+            onApply={applyTemplate} onClose={() => setGalleryOpen(false)} />
+        )}
+      </div>
     </main>
   );
 }
@@ -3761,9 +3984,9 @@ function Sheet({
   const resizeRef = useRef(null);
   const clampPhotoSize = (v) => Math.min(
     PHOTO_SIZE_MAX, Math.max(PHOTO_SIZE_MIN, Math.round(v)));
-  const photoResizeHandlers = (a, kind) => {
+  const photoResizeHandlers = (a, kind, posOverride = null) => {
     if (!reorderable || !onPhotoResize) return {};
-    const pos = photoPosOf(a, kind);
+    const pos = photoPosOf(a, kind, posOverride);
     return {
       onPointerDown: (e) => {
         e.preventDefault();
@@ -3807,12 +4030,12 @@ function Sheet({
       },
     };
   };
-  const photoResizeHandle = (a, kind) => (reorderable && onPhotoResize && a.photo ? (
+  const photoResizeHandle = (a, kind, posOverride = null) => (reorderable && onPhotoResize && a.photo ? (
     <button type="button"
-      className={`photo-resize-handle no-print corner-${photoPosOf(a, kind) === 'right' ? 'bl' : 'br'}`}
+      className={`photo-resize-handle no-print corner-${photoPosOf(a, kind, posOverride) === 'right' ? 'bl' : 'br'}`}
       title="끌어서 사진 크기를 바꾸세요 (방향키 ←→도 돼요). 비율은 유지돼요"
       aria-label={`'${textOf(a.title, '제목 없음')}' 사진 크기 조절 꼭지점`}
-      {...photoResizeHandlers(a, kind)} />
+      {...photoResizeHandlers(a, kind, posOverride)} />
   ) : null);
   // 발행 스냅샷이 있으면 그 호 설정으로, 없으면(현재 호·옛 호) 기자실 설정으로 그린다.
   const snap = snapshot ? snapshotOf(snapshot) : {};
@@ -3826,7 +4049,8 @@ function Sheet({
     () => paginateArticles(articles, size, layout),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [articles, size, layout.first.density, layout.first.columns,
-      layout.rest.density, layout.rest.columns]);
+      layout.rest.density, layout.rest.columns,
+      layout.first.template.id, layout.rest.template.id]);
   const totalPages = pages.length;
   const dateLabel = en && /^\d{4}-\d{2}-\d{2}$/.test(date || '')
     ? new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })
@@ -3840,7 +4064,10 @@ function Sheet({
 
   const pendingBadge = (a) => (markPending && a.status === 'pending'
     ? <span className="pending-badge no-print">검토 중 · 승인 전</span> : null);
-  const renderArticle = (a, kind) => (
+  const renderArticle = (a, kind, side = layout.first) => {
+    const posOverride = side.template.photoPos || null;
+    const pos = photoPosOf(a, kind, posOverride);
+    return (
     <article key={a.id} data-drag-index={reorderable ? orderIndexOf(a) : undefined}
       className={`${kind === 'lead' ? 'lead-article' : 'general-article'}${markPending && a.status === 'pending' ? ' pending-article' : ''}${dragClass(a)}`}>
       {dragHandle(a)}
@@ -3850,17 +4077,17 @@ function Sheet({
       {a.subtitle && <p className={kind === 'lead' ? 'lead-subtitle' : 'subtitle'}>{a.subtitle}</p>}
       <p className="byline">{byline(a.author)}</p>
       {a.photo && (
-        <figure className={`article-photo pos-${photoPosOf(a, kind)}${reorderable && onPhotoResize ? ' resizable' : ''}`}
+        <figure className={`article-photo pos-${pos}${reorderable && onPhotoResize ? ' resizable' : ''}`}
           style={{
             width: `${photoWidthOf(
-              resizing?.id === a.id ? { ...a, photoSize: resizing.size } : a, kind)}%`,
+              resizing?.id === a.id ? { ...a, photoSize: resizing.size } : a, kind, posOverride)}%`,
           }}>
           <img src={a.photo} alt={a.photoCaption || a.title} />
           {a.photoCaption && <figcaption>{a.photoCaption}</figcaption>}
           {resizing?.id === a.id && (
             <span className="photo-resize-badge no-print">{resizing.size}%</span>
           )}
-          {photoResizeHandle(a, kind)}
+          {photoResizeHandle(a, kind, posOverride)}
         </figure>
       )}
       {textOf(a.body).split(/\n+/).map((para, i) => (
@@ -3870,13 +4097,31 @@ function Sheet({
         </React.Fragment>
       ))}
     </article>
+    );
+  };
+  // 활동사진 앨범 카드: 사진+제목+설명 중심. 사진이 없으면 본문 앞부분을 보여 준다.
+  const renderAlbumCard = (a) => (
+    <article key={a.id} data-drag-index={reorderable ? orderIndexOf(a) : undefined}
+      className={`album-card${markPending && a.status === 'pending' ? ' pending-article' : ''}${dragClass(a)}`}>
+      {dragHandle(a)}
+      {pendingBadge(a)}
+      {a.photo
+        ? <figure className="album-photo"><img src={a.photo} alt={a.photoCaption || a.title} /></figure>
+        : <p className="album-excerpt">{textOf(a.body).slice(0, 120)}</p>}
+      <strong>{a.title}</strong>
+      {a.photoCaption && <span className="album-caption">{a.photoCaption}</span>}
+      <span className="byline">{byline(a.author)}</span>
+    </article>
   );
 
   return (
     <div className={`issue-sheets${reorderable ? ' reorderable' : ''}`}>
-      {pages.map((page, pageIdx) => (
+      {pages.map((page, pageIdx) => {
+        const side = pageIdx === 0 ? layout.first : layout.rest;
+        const tpl = side.template;
+        return (
         <div key={pageIdx}
-          className={`sheet ${size.toLowerCase()} style-${settings.sheetStyle} ${settings.colorMode} lang-${settings.language} density-${pageIdx === 0 ? layout.first.density : layout.rest.density} cols-${pageIdx === 0 ? layout.first.columns : layout.rest.columns}`}>
+          className={`sheet ${size.toLowerCase()} style-${tpl.sheetStyle || settings.sheetStyle} ${tpl.colorMode || settings.colorMode} lang-${settings.language} density-${side.density} cols-${side.columns} tpl-${tpl.id} mode-${tpl.mode}`}>
           {pageIdx === 0 ? (
             <header className="masthead">
               <div className="masthead-meta">
@@ -3907,15 +4152,23 @@ function Sheet({
               {en ? 'No approved articles in this issue yet.' : '이 호에는 승인된 기사가 없어요.'}
             </p>
           )}
-          {page.lead && renderArticle(page.lead, 'lead')}
+          {page.lead && renderArticle(page.lead, 'lead', side)}
           {page.general.length > 0 && (
             <div className="columns">
-              {page.general.map((a) => renderArticle(a, 'general'))}
+              {page.general.map((a) => renderArticle(a, 'general', side))}
             </div>
+          )}
+          {page.album.length > 0 && (
+            <section className="album-section">
+              {tpl.mode === 'mix' && <h3>{en ? 'Class Album' : '학급 앨범'}</h3>}
+              <div className="album-grid">
+                {page.album.map((a) => renderAlbumCard(a))}
+              </div>
+            </section>
           )}
           {page.shorts.length > 0 && (
             <section className="shorts-strip">
-              <h3>{en ? 'Briefs' : '짧은 소식'}</h3>
+              {tpl.mode !== 'briefs' && <h3>{en ? 'Briefs' : '짧은 소식'}</h3>}
               <div className="shorts-grid">
                 {page.shorts.map((a) => (
                   <article key={a.id} data-drag-index={reorderable ? orderIndexOf(a) : undefined}
@@ -3949,7 +4202,8 @@ function Sheet({
               : `${paperName} 제${issue}호 · ${date} 발행 · ${pageLabel(pageIdx)}`}
           </footer>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

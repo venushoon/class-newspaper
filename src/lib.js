@@ -132,8 +132,9 @@ export const hasManualPhotoSize = (a) => {
 // 머리기사는 위 크게, 일반 기사는 오른쪽 옆 배치다.
 export const PHOTO_POSITIONS = ['top', 'left', 'right'];
 export const hasManualPhotoPos = (a) => PHOTO_POSITIONS.includes(a?.photoPos);
-export function photoPosOf(a, kind = 'general') {
+export function photoPosOf(a, kind = 'general', override = null) {
   if (hasManualPhotoPos(a)) return a.photoPos;
+  if (PHOTO_POSITIONS.includes(override)) return override;
   return kind === 'lead' ? 'top' : 'right';
 }
 // 옆 배치 사진 너비(%): 크기 %를 그대로 쓰면 70~100%에서 본문 칸이 너무
@@ -142,21 +143,21 @@ export function photoSideWidthOf(a, kind = 'general') {
   return Math.round(30 + (photoSizeOf(a, kind) - PHOTO_SIZE_MIN) * 0.5);
 }
 // 지면에 실릴 사진 너비(%): 위 배치는 크기 그대로, 옆 배치는 눌린 너비.
-export function photoWidthOf(a, kind = 'general') {
-  return photoPosOf(a, kind) === 'top'
+export function photoWidthOf(a, kind = 'general', override = null) {
+  return photoPosOf(a, kind, override) === 'top'
     ? photoSizeOf(a, kind) : photoSideWidthOf(a, kind);
 }
 
 // 본문+사진 높이: 위 배치는 사진 높이가 그대로 더해지고, 옆 배치는 본문이
 // 사진 옆으로 흐르므로 사진 높이만큼은 본문과 겹친다. 옆 본문 칸이 좁아져
 // 줄 수가 늘어나는 몫은 겹치는 구간 비율로 어림한다.
-function bodyPhotoHeight(a, kind, spec) {
+function bodyPhotoHeight(a, kind, spec, posOverride = null) {
   const cpl = kind === 'lead' ? spec.leadCpl : spec.genCpl;
   const photoFull = kind === 'lead' ? spec.leadPhoto : spec.genPhoto;
   const captionH = a.photoCaption ? (kind === 'lead' ? 26 : 24) : 0;
   const textH = linesOf(a.body, cpl) * spec.lh;
   if (!a.photo) return textH;
-  if (photoPosOf(a, kind) === 'top') {
+  if (photoPosOf(a, kind, posOverride) === 'top') {
     return photoFull * (photoSizeOf(a, kind) / 100) + captionH + textH;
   }
   const sideFrac = photoSideWidthOf(a, kind) / 100;
@@ -171,16 +172,16 @@ function bodyPhotoHeight(a, kind, spec) {
   return Math.max(photoH, flowH);
 }
 
-function articleHeight(a, kind, spec) {
+function articleHeight(a, kind, spec, posOverride = null) {
   if (kind === 'lead') {
     return 26 + linesOf(a.title, spec.leadTitleCpl) * 45
       + (a.subtitle ? 30 : 0) + 28
-      + bodyPhotoHeight(a, 'lead', spec) + 96; // 인용구 포함
+      + bodyPhotoHeight(a, 'lead', spec, posOverride) + 96; // 인용구 포함
   }
   if (kind === 'general') {
     return 26 + linesOf(a.title, spec.genTitleCpl) * 29
       + (a.subtitle ? 26 : 0) + 26
-      + bodyPhotoHeight(a, 'general', spec) + 78; // 인용구 포함
+      + bodyPhotoHeight(a, 'general', spec, posOverride) + 78; // 인용구 포함
   }
   return linesOf(a.title, spec.shortTitleCpl) * 22
     + linesOf(a.body, spec.shortCpl) * spec.lh + 30;
@@ -191,10 +192,52 @@ function articleHeight(a, kind, spec) {
 export const DENSITIES = ['roomy', 'normal', 'compact'];
 export const densityOf = (v) => (DENSITIES.includes(v) ? v : 'normal');
 export const columnsOf = (v) => (Number(v) === 3 ? 3 : 2);
+
+// 지면 템플릿 갤러리: 미리보기에서 예시 카드를 눌러 고르는 완성형 배치.
+// 템플릿이 밀도·단 수·배치 방식(mode)·사진 기본 위치·제목 크기 등을
+// 한 묶음으로 정하고, 세부 조절(밀도·단 수)은 설정에서 따로 바꿀 수 있다.
+// mode: standard(머리+일반+짧은 소식) / album(사진 격자) / mix(머리+사진 격자)
+//       briefs(짧은 소식 모음) / poster(큰 제목+짧은 소식)
+//       leadfull(머리기사 한 면) / interview·magazine·kids·home·mono(표준 변형)
+export const TEMPLATES = [
+  { id: 'classic', name: '정통 신문', desc: '머리기사 크게, 일반 기사 2단', density: 'normal', columns: 2, mode: 'standard' },
+  { id: 'dense-news', name: '촘촘한 소식지', desc: '작은 글자 3단, 기사 많이', density: 'compact', columns: 3, mode: 'standard' },
+  { id: 'magazine', name: '잡지형', desc: '사진 크게 위로, 제목 큼직하게', density: 'roomy', columns: 2, mode: 'magazine', photoPos: 'top', heightFactor: 1.12 },
+  { id: 'photo-album', name: '활동사진 앨범', desc: '사진만 격자로, 제목·설명만', density: 'normal', columns: 3, mode: 'album', gridCols: 3 },
+  { id: 'interview', name: '인터뷰 특집', desc: '인용구 크게, 한 단으로 길게', density: 'roomy', columns: 1, fixedColumns: 1, mode: 'interview', heightFactor: 1.05 },
+  { id: 'briefs', name: '짧은 소식 모음', desc: '모든 기사를 짧은 소식 격자로', density: 'compact', columns: 3, mode: 'briefs' },
+  { id: 'lead-full', name: '머리기사 풀페이지', desc: '1면은 머리기사 하나만 크게', density: 'roomy', columns: 2, mode: 'leadfull', photoPos: 'top', heightFactor: 1.2 },
+  { id: 'classic2', name: '2단 클래식', desc: '여유 있는 글자, 2단 정석 배치', density: 'roomy', columns: 2, mode: 'standard' },
+  { id: 'news3', name: '3단 뉴스', desc: '보통 글자 3단, 균형 배치', density: 'normal', columns: 3, mode: 'standard' },
+  { id: 'photo-left', name: '사진 왼쪽 흐름', desc: '사진 왼쪽, 본문이 오른쪽으로', density: 'normal', columns: 2, mode: 'standard', photoPos: 'left' },
+  { id: 'photo-right', name: '사진 오른쪽 흐름', desc: '사진 오른쪽, 본문이 왼쪽으로', density: 'normal', columns: 2, mode: 'standard', photoPos: 'right' },
+  { id: 'poster', name: '큰 제목 포스터형', desc: '제목이 주인공, 나머지는 소식띠', density: 'roomy', columns: 2, mode: 'poster', photoPos: 'top', heightFactor: 1.15 },
+  { id: 'album-mix', name: '학급 앨범+기사', desc: '머리기사 아래 활동사진 격자', density: 'normal', columns: 3, mode: 'mix', gridCols: 3 },
+  { id: 'mono-print', name: '흑백 인쇄용', desc: '흑백 복사에도 또렷하게', density: 'compact', columns: 2, mode: 'mono', colorMode: 'mono' },
+  { id: 'kids', name: '컬러 어린이형', desc: '밝은 색 카드, 큰 글자', density: 'roomy', columns: 2, mode: 'kids', sheetStyle: 'modern', heightFactor: 1.08 },
+  { id: 'home-letter', name: 'A4 가정통신문형', desc: '한 단으로 차분하게 읽는 지면', density: 'roomy', columns: 1, fixedColumns: 1, mode: 'home', sheetStyle: 'modern' },
+  { id: 'times', name: '고전 타임스', desc: '블랙레터 제호, 명조 본문', density: 'normal', columns: 2, mode: 'standard', sheetStyle: 'times' },
+  { id: 'modern', name: '모던 고딕', desc: '고딕 제목, 촘촘한 3단', density: 'compact', columns: 3, mode: 'standard', sheetStyle: 'modern' },
+];
+export const TEMPLATE_IDS = TEMPLATES.map((t) => t.id);
+export const templateOf = (id) => TEMPLATES.find((t) => t.id === id) || TEMPLATES[0];
+export const hasTemplate = (id) => TEMPLATE_IDS.includes(id);
+
+// 면별 레이아웃: 템플릿이 기본 밀도·단 수를 주고, 저장된 세부 조절
+// (density/columns)이 있으면 그 값을 우선한다. 1단 템플릿은 단 수 고정.
 export function layoutOf(src) {
+  const side = (tplId, density, columns) => {
+    const template = templateOf(tplId);
+    return {
+      template,
+      density: DENSITIES.includes(density) ? density : template.density,
+      columns: template.fixedColumns
+        || ([2, 3].includes(Number(columns)) ? Number(columns) : template.columns),
+    };
+  };
   return {
-    first: { density: densityOf(src?.densityFirst), columns: columnsOf(src?.columnsFirst) },
-    rest: { density: densityOf(src?.densityRest), columns: columnsOf(src?.columnsRest) },
+    first: side(src?.templateFirst, src?.densityFirst, src?.columnsFirst),
+    rest: side(src?.templateRest, src?.densityRest, src?.columnsRest),
   };
 }
 const DENSITY_FACTOR = { roomy: 1.15, normal: 1, compact: 0.87 };
@@ -244,47 +287,89 @@ export function paginateArticles(articles, size, layout = null) {
   // 그대로라 미리보기가 안 바뀐 것처럼 보였다.
   const lead = sorted[0] || null;
   const rest = sorted.slice(1);
-  // 일반 기사는 단 수만큼 나눠 면을 차지한다(2단이면 1/2, 3단이면 1/3).
-  const costsOf = (a, kind) => ({
-    first: articleHeight(a, kind, specFirst)
-      / (kind === 'general' ? lay.first.columns : kind === 'short' ? 3 : 1),
-    rest: articleHeight(a, kind, specRest)
-      / (kind === 'general' ? lay.rest.columns : kind === 'short' ? 3 : 1),
-  });
-  const items = [
-    ...(lead ? [{ a: lead, kind: 'lead', costs: costsOf(lead, 'lead') }] : []),
-    // 사진 있는 기사는 짧아도 짧은 소식 띠(사진 미표시)로 보내지 않는다.
-    ...rest.filter((a) => a.photo || a.body.replace(/\s/g, '').length >= 150)
-      .map((a) => ({ a, kind: 'general', costs: costsOf(a, 'general') })),
-    ...rest.filter((a) => !a.photo && a.body.replace(/\s/g, '').length < 150)
-      .map((a) => ({ a, kind: 'short', costs: costsOf(a, 'short'), strip: true })),
-  ];
+  // 템플릿 mode에 따라 같은 기사가 면마다 다른 모습(앨범 카드·짧은 소식 등)
+  // 으로 실릴 수 있어, 넣을 면(1면/2면 이후) 기준으로 종류와 비용을 정한다.
+  const kindFor = (baseKind, side) => {
+    const mode = side.template.mode;
+    if (mode === 'album') return 'album';
+    if (mode === 'briefs') return 'short';
+    if (mode === 'poster') return baseKind === 'lead' ? 'lead' : 'short';
+    if (mode === 'mix') return baseKind === 'general' ? 'album' : baseKind;
+    return baseKind;
+  };
+  const costFor = (a, kind, side, spec) => {
+    const tpl = side.template;
+    if (kind === 'album') {
+      const cell = a.photo ? spec.genPhoto * 0.62 + 92 : 200;
+      return cell / (tpl.gridCols || 3);
+    }
+    if (kind === 'lead' && tpl.mode === 'leadfull') return spec.pageH; // 한 면 통째로
+    // 일반 기사는 단 수만큼 나눠 면을 차지한다(2단이면 1/2, 3단이면 1/3).
+    const divisor = kind === 'general' ? side.columns : kind === 'short' ? 3 : 1;
+    return articleHeight(a, kind, spec, tpl.photoPos || null)
+      / divisor * (tpl.heightFactor || 1);
+  };
+  const itemOf = (a, baseKind) => {
+    const kindFirst = kindFor(baseKind, lay.first);
+    const kindRest = kindFor(baseKind, lay.rest);
+    return {
+      a, kindFirst, kindRest,
+      costs: {
+        first: costFor(a, kindFirst, lay.first, specFirst),
+        rest: costFor(a, kindRest, lay.rest, specRest),
+      },
+      stripFirst: kindFirst === 'short' && lay.first.template.mode !== 'briefs',
+      stripRest: kindRest === 'short' && lay.rest.template.mode !== 'briefs',
+    };
+  };
+  const isShort = (a) => !a.photo && a.body.replace(/\s/g, '').length < 150;
+  // 앨범·짧은 소식 모음은 기사 순서를 그대로 격자에 깔고, 그 외에는
+  // 기존처럼 일반 기사 뒤에 짧은 소식 띠를 모은다.
+  const preserveOrder = [lay.first.template.mode, lay.rest.template.mode]
+    .some((m) => m === 'album' || m === 'briefs');
+  const items = preserveOrder
+    ? sorted.map((a, i) => itemOf(a, i === 0 ? 'lead' : isShort(a) ? 'short' : 'general'))
+    : [
+        ...(lead ? [itemOf(lead, 'lead')] : []),
+        // 사진 있는 기사는 짧아도 짧은 소식 띠(사진 미표시)로 보내지 않는다.
+        ...rest.filter((a) => !isShort(a)).map((a) => itemOf(a, 'general')),
+        ...rest.filter(isShort).map((a) => itemOf(a, 'short')),
+      ];
   const budget = (pageIdx) => (spec.pageH
     - (pageIdx === 0 ? spec.masthead : spec.smallHeader) - spec.footer) * 0.94;
   const stripHead = (pageIdx) => 44
     * DENSITY_FACTOR[pageIdx === 0 ? lay.first.density : lay.rest.density];
   const pages = [];
-  let page = { lead: null, general: [], shorts: [] };
+  let page = { lead: null, general: [], shorts: [], album: [] };
   let used = 0;
-  const pushPage = () => { pages.push(page); page = { lead: null, general: [], shorts: [] }; used = 0; };
+  const pushPage = () => {
+    pages.push(page);
+    page = { lead: null, general: [], shorts: [], album: [] };
+    used = 0;
+  };
+  const hasContentOf = (p) => p.lead || p.general.length || p.shorts.length || p.album.length;
   for (const item of items) {
     let pageIdx = pages.length;
+    let kind = pageIdx === 0 ? item.kindFirst : item.kindRest;
     let cost = pageIdx === 0 ? item.costs.first : item.costs.rest;
-    let stripCost = item.strip && page.shorts.length === 0 ? stripHead(pageIdx) : 0;
-    const hasContent = page.lead || page.general.length || page.shorts.length;
-    if (hasContent && used + stripCost + cost > budget(pageIdx)) {
+    let strip = pageIdx === 0 ? item.stripFirst : item.stripRest;
+    let stripCost = strip && page.shorts.length === 0 ? stripHead(pageIdx) : 0;
+    if (hasContentOf(page) && used + stripCost + cost > budget(pageIdx)) {
       pushPage();
       pageIdx = pages.length;
+      kind = pageIdx === 0 ? item.kindFirst : item.kindRest;
       cost = pageIdx === 0 ? item.costs.first : item.costs.rest;
-      stripCost = item.strip ? stripHead(pageIdx) : 0;
+      strip = pageIdx === 0 ? item.stripFirst : item.stripRest;
+      stripCost = strip ? stripHead(pageIdx) : 0;
     }
     // 기사 하나가 한 면보다 길어도 그 면에 통째로 넣는다(빈 면·무한 루프 방지).
     // 인쇄 시 그 기사만 면을 넘겨 이어진다.
-    if (item.kind === 'lead') page.lead = item.a;
-    else if (item.kind === 'general') page.general.push(item.a);
+    if (kind === 'lead') page.lead = item.a;
+    else if (kind === 'general') page.general.push(item.a);
+    else if (kind === 'album') page.album.push(item.a);
     else { if (page.shorts.length === 0) used += stripCost; page.shorts.push(item.a); }
     used += cost;
   }
-  if (page.lead || page.general.length || page.shorts.length || pages.length === 0) pages.push(page);
+  if (hasContentOf(page) || pages.length === 0) pages.push(page);
   return pages;
 }

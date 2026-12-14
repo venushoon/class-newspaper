@@ -85,6 +85,7 @@ service cloud.firestore {
           'sheetStyle', 'colorMode', 'language',
           'publisher', 'editorName', 'editorNote',
           'densityFirst', 'columnsFirst', 'densityRest', 'columnsRest',
+          'templateFirst', 'templateRest',
           'ready', 'updatedAt'
         ])
         && d.keys().hasAll(['ownerUid', 'issue', 'name', 'ready'])
@@ -104,6 +105,12 @@ service cloud.firestore {
         && d.get('columnsFirst', 2) in [2, 3]
         && d.get('densityRest', 'normal') in ['roomy', 'normal', 'compact']
         && d.get('columnsRest', 2) in [2, 3]
+        && d.get('templateFirst', 'classic') in ['classic', 'dense-news', 'magazine', 'photo-album', 'interview', 'briefs',
+            'lead-full', 'classic2', 'news3', 'photo-left', 'photo-right', 'poster',
+            'album-mix', 'mono-print', 'kids', 'home-letter', 'times', 'modern']
+        && d.get('templateRest', 'classic') in ['classic', 'dense-news', 'magazine', 'photo-album', 'interview', 'briefs',
+            'lead-full', 'classic2', 'news3', 'photo-left', 'photo-right', 'poster',
+            'album-mix', 'mono-print', 'kids', 'home-letter', 'times', 'modern']
         && d.ready is bool
         && (!('updatedAt' in d) || d.updatedAt is timestamp);
     }
@@ -227,6 +234,12 @@ service cloud.firestore {
         && d.get('columnsFirst', 2) in [2, 3]
         && d.get('densityRest', 'normal') in ['roomy', 'normal', 'compact']
         && d.get('columnsRest', 2) in [2, 3]
+        && d.get('templateFirst', 'classic') in ['classic', 'dense-news', 'magazine', 'photo-album', 'interview', 'briefs',
+            'lead-full', 'classic2', 'news3', 'photo-left', 'photo-right', 'poster',
+            'album-mix', 'mono-print', 'kids', 'home-letter', 'times', 'modern']
+        && d.get('templateRest', 'classic') in ['classic', 'dense-news', 'magazine', 'photo-album', 'interview', 'briefs',
+            'lead-full', 'classic2', 'news3', 'photo-left', 'photo-right', 'poster',
+            'album-mix', 'mono-print', 'kids', 'home-letter', 'times', 'modern']
         && (!('joinCode' in d)
           || (d.joinCode is string
             && d.joinCode.size() >= 4
