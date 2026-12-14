@@ -104,7 +104,7 @@ service cloud.firestore {
     function validPublicArticle(d) {
       return d.keys().hasOnly([
           'type', 'title', 'subtitle', 'body', 'useQuote', 'quote',
-          'photo', 'photoCaption', 'photoSize', 'author', 'order'
+          'photo', 'photoCaption', 'photoSize', 'photoPos', 'author', 'order'
         ])
         && d.keys().hasAll(['type', 'title', 'body', 'author', 'order'])
         && d.type is string && d.type.size() <= 20
@@ -117,6 +117,7 @@ service cloud.firestore {
         && d.get('photoCaption', '') is string && d.get('photoCaption', '').size() <= 200
         && (!('photoSize' in d)
           || (d.photoSize is number && d.photoSize >= 40 && d.photoSize <= 100))
+        && (!('photoPos' in d) || d.photoPos in ['top', 'left', 'right'])
         && d.author is string && d.author.size() > 0 && d.author.size() <= 50
         && d.order is int && d.order >= 0;
     }
@@ -167,6 +168,8 @@ service cloud.firestore {
     // 있는 필드만 형태·길이를 본다. teacherProof가 남아 있으면 거부한다.
     // photoSize는 교사가 수동 조절한 사진 크기(%). 없으면 앱이 기사
     // 길이에 따라 자동 결정한다. 학생 제출에는 이 필드가 없다.
+    // photoPos는 교사가 정한 사진 위치(top/left/right). 없으면 머리기사
+    // 위·일반 기사 오른쪽 기본 배치를 쓴다.
     function validArticleUpdate(d) {
       return photoOk(d)
         && !('teacherProof' in d)
@@ -180,6 +183,7 @@ service cloud.firestore {
           || (d.photoCaption is string && d.photoCaption.size() <= 200))
         && (!('photoSize' in d)
           || (d.photoSize is number && d.photoSize >= 40 && d.photoSize <= 100))
+        && (!('photoPos' in d) || d.photoPos in ['top', 'left', 'right'])
         && (!('type' in d) || (d.type is string && d.type.size() <= 20))
         && (!('author' in d) || (d.author is string && d.author.size() <= 50))
         && (!('uid' in d) || (d.uid is string && d.uid.size() <= 128))

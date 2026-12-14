@@ -15,6 +15,7 @@ import {
   makeRoomCode, todaySeoul, compressPhoto,
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
   photoSizeOf, hasManualPhotoSize, PHOTO_SIZE_MIN, PHOTO_SIZE_MAX,
+  photoPosOf, hasManualPhotoPos, photoWidthOf,
 } from './lib.js';
 
 const ARTICLE_TYPES = ['학급 소식', '인터뷰', '자유 기사'];
@@ -201,6 +202,7 @@ function buildPublicArticleData(a, orderIdx) {
     order: orderIdx,
   };
   if (hasManualPhotoSize(a)) data.photoSize = Math.round(Number(a.photoSize));
+  if (hasManualPhotoPos(a)) data.photoPos = a.photoPos;
   return data;
 }
 
@@ -266,12 +268,26 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
   }
 
   const prepared = sorted.map((a, idx) => ({ id: a.id, data: buildPublicArticleData(a, idx) }));
-  for (const chunk of chunkPublicArticles(prepared)) {
-    const batch = writeBatch(db);
-    chunk.forEach(({ id, data }) => {
-      batch.set(doc(db, 'publicIssues', pubId, 'articles', id), data);
-    });
-    await batch.commit();
+  const writeChunks = async (items) => {
+    for (const chunk of chunkPublicArticles(items)) {
+      const batch = writeBatch(db);
+      chunk.forEach(({ id, data }) => {
+        batch.set(doc(db, 'publicIssues', pubId, 'articles', id), data);
+      });
+      await batch.commit();
+    }
+  };
+  try {
+    await writeChunks(prepared);
+  } catch (e) {
+    // 사진 위치(photoPos) 규칙 게시 전이면 공개본 쓰기가 거부된다.
+    // 위치만 빼고 다시 써서 발행 자체는 막히지 않게 한다(기본 배치로 나간다).
+    if (e?.code !== 'permission-denied'
+      || !prepared.some(({ data }) => 'photoPos' in data)) throw e;
+    await writeChunks(prepared.map(({ id, data }) => {
+      const { photoPos, ...rest } = data;
+      return { id, data: rest };
+    }));
   }
 
   await updateDoc(pubRef, { ready: true, updatedAt: serverTimestamp() });
@@ -1342,6 +1358,7 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
         try {
           await updateDoc(doc(db, 'rooms', room.code, 'articles', resubmitId), {
             ...payload, rejectReason: deleteField(), photoSize: deleteField(),
+            photoPos: deleteField(),
           });
         } catch (e) {
           if (e?.code === 'permission-denied' || e?.code === 'not-found') {
@@ -1562,8 +1579,8 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
               {subtitle.trim() && <p className="lead-subtitle">{subtitle}</p>}
               <p className="byline">{studentName || '이름 없음'} 기자</p>
               {photo && (
-                <figure className="article-photo"
-                  style={{ width: `${photoSizeOf({ body }, 'lead')}%` }}>
+                <figure className={`article-photo pos-${photoPosOf({}, 'general')}`}
+                  style={{ width: `${photoWidthOf({ body }, 'general')}%` }}>
                   <img src={photo} alt={photoCaption || '기사 사진'} />
                   {photoCaption.trim() && <figcaption>{photoCaption}</figcaption>}
                 </figure>
@@ -2171,7 +2188,15 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       };
       if (typeof a.uid === 'string' && a.uid && a.uid.length <= 128) payload.uid = a.uid;
       if (hasManualPhotoSize(a)) payload.photoSize = Math.round(Number(a.photoSize));
-      await addDoc(collection(db, 'rooms', room.code, 'articles'), payload);
+      if (hasManualPhotoPos(a)) payload.photoPos = a.photoPos;
+      try {
+        await addDoc(collection(db, 'rooms', room.code, 'articles'), payload);
+      } catch (e) {
+        // 사진 위치 규칙 게시 전이면 위치만 빼고 복사한다.
+        if (e?.code !== 'permission-denied' || !('photoPos' in payload)) throw e;
+        const { photoPos, ...rest } = payload;
+        await addDoc(collection(db, 'rooms', room.code, 'articles'), rest);
+      }
       showToast(`'${textOf(a.title, '제목 없음')}' 기사를 제${currentIssue}호로 복사했어요.`);
     } catch (e) { showToast(`복사 실패: ${e.message}`); }
     finally { setBusy(false); }
@@ -2448,19 +2473,34 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         return;
       }
     }
+    const data = {
+      title: editing.title, subtitle: editing.subtitle, body: editing.body,
+      photoCaption: editing.photoCaption || '',
+      useQuote: editing.useQuote === true,
+      quote: editing.useQuote ? (editing.quote || '').trim().slice(0, 120) : '',
+      // 사진 크기·위치: 수동값이면 저장, 자동이면 필드를 지워 자동 규칙을 따른다.
+      photoSize: hasManualPhotoSize(editing)
+        ? Math.round(Number(editing.photoSize)) : deleteField(),
+      photoPos: hasManualPhotoPos(editing) ? editing.photoPos : deleteField(),
+    };
     try {
-      await writeDoc(artRef(editing.id), {
-        title: editing.title, subtitle: editing.subtitle, body: editing.body,
-        photoCaption: editing.photoCaption || '',
-        useQuote: editing.useQuote === true,
-        quote: editing.useQuote ? (editing.quote || '').trim().slice(0, 120) : '',
-        // 사진 크기: 수동값이면 저장, 자동이면 필드를 지워 자동 규칙을 따른다.
-        photoSize: hasManualPhotoSize(editing)
-          ? Math.round(Number(editing.photoSize)) : deleteField(),
-      });
+      await writeDoc(artRef(editing.id), data);
       setEditing(null);
       showToast('수정했어요.');
-    } catch (e) { showToast(`수정 실패: ${e.message}`); }
+    } catch (e) {
+      // 사진 위치 규칙 게시 전이면 위치 저장만 거부된다. 위치를 빼고
+      // 나머지는 저장하고, 규칙 게시가 필요하다고 안내한다.
+      if (e?.code === 'permission-denied' && hasManualPhotoPos(editing)) {
+        try {
+          const { photoPos, ...rest } = data;
+          await writeDoc(artRef(editing.id), rest);
+          setEditing(null);
+          showToast('수정했어요. 다만 사진 위치는 새 규칙을 게시한 뒤에 저장돼요.');
+          return;
+        } catch { /* 아래 실패 안내로 */ }
+      }
+      showToast(`수정 실패: ${e.message}`);
+    }
   };
 
   // ---- 신문 설정 · 참여 안내 ----
@@ -2752,6 +2792,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                   body: textOf(a.body), photoCaption: textOf(a.photoCaption),
                   quote: textOf(a.quote), useQuote: quoteEnabledOf(a),
                   photoSize: hasManualPhotoSize(a) ? Math.round(Number(a.photoSize)) : null,
+                  photoPos: hasManualPhotoPos(a) ? a.photoPos : null,
                 })}>
                 {editing?.id === a.id ? '편집 닫기' : '편집'}
               </button>
@@ -2866,12 +2907,34 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                       aria-label="사진 크기 퍼센트"
                       value={photoSizeOf(editing, 'general')}
                       onChange={(e) => setEditing({ ...editing, photoSize: Number(e.target.value) })} />
-                    <figure className="article-photo photo-size-preview"
-                      style={{ width: `${photoSizeOf(editing, 'general')}%` }}>
-                      <img src={editing.photo} alt={editing.photoCaption || '기사 사진'} />
-                      {editing.photoCaption?.trim() && <figcaption>{editing.photoCaption}</figcaption>}
-                    </figure>
-                    <p className="hint">지면에서는 이 비율로 실리고, 쪽 나눔 높이에도 반영돼요. 저장해야 적용돼요.</p>
+                    <div className="row wrap photo-size-head">
+                      <strong>사진 위치</strong>
+                      <span className="hint">
+                        {hasManualPhotoPos(editing)
+                          ? '고른 위치로 실려요'
+                          : '자동: 머리기사는 위, 일반 기사는 오른쪽 옆'}
+                      </span>
+                      <button type="button" className={hasManualPhotoPos(editing) ? '' : 'primary'}
+                        aria-pressed={!hasManualPhotoPos(editing)}
+                        onClick={() => setEditing({ ...editing, photoPos: null })}>자동</button>
+                      {[['top', '위'], ['left', '왼쪽'], ['right', '오른쪽']].map(([v, label]) => (
+                        <button key={v} type="button"
+                          className={editing.photoPos === v ? 'primary' : ''}
+                          aria-pressed={editing.photoPos === v}
+                          onClick={() => setEditing({ ...editing, photoPos: v })}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="photo-pos-preview">
+                      <figure className={`article-photo pos-${photoPosOf(editing, 'general')}`}
+                        style={{ width: `${photoWidthOf(editing, 'general')}%` }}>
+                        <img src={editing.photo} alt={editing.photoCaption || '기사 사진'} />
+                        {editing.photoCaption?.trim() && <figcaption>{editing.photoCaption}</figcaption>}
+                      </figure>
+                      <p>{textOf(editing.body).slice(0, 220) || '본문이 사진 옆으로 흘러요. 왼쪽에 두면 본문이 오른쪽으로, 오른쪽에 두면 본문이 왼쪽으로 흘러요.'}</p>
+                    </div>
+                    <p className="hint">왼쪽·오른쪽은 본문이 사진 옆으로 흘러요. 지면 비율과 쪽 나눔 높이에 반영되고, 저장해야 적용돼요.</p>
                   </div>
                 )}
                 <div className="row">
@@ -3587,7 +3650,8 @@ function Sheet({
       {a.subtitle && <p className={kind === 'lead' ? 'lead-subtitle' : 'subtitle'}>{a.subtitle}</p>}
       <p className="byline">{byline(a.author)}</p>
       {a.photo && (
-        <figure className="article-photo" style={{ width: `${photoSizeOf(a, kind)}%` }}>
+        <figure className={`article-photo pos-${photoPosOf(a, kind)}`}
+          style={{ width: `${photoWidthOf(a, kind)}%` }}>
           <img src={a.photo} alt={a.photoCaption || a.title} />
           {a.photoCaption && <figcaption>{a.photoCaption}</figcaption>}
         </figure>

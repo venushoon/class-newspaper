@@ -127,20 +127,60 @@ export const hasManualPhotoSize = (a) => {
   return Number.isFinite(manual) && manual >= PHOTO_SIZE_MIN && manual <= PHOTO_SIZE_MAX;
 };
 
+// 사진 위치(photoPos): 'top'(한 줄 차지) / 'left' / 'right'(사진 옆으로 본문 흐름).
+// 교사가 기사 편집에서 정한 값이 있으면 그 값을 쓰고, 없으면 기본값으로
+// 머리기사는 위 크게, 일반 기사는 오른쪽 옆 배치다.
+export const PHOTO_POSITIONS = ['top', 'left', 'right'];
+export const hasManualPhotoPos = (a) => PHOTO_POSITIONS.includes(a?.photoPos);
+export function photoPosOf(a, kind = 'general') {
+  if (hasManualPhotoPos(a)) return a.photoPos;
+  return kind === 'lead' ? 'top' : 'right';
+}
+// 옆 배치 사진 너비(%): 크기 %를 그대로 쓰면 70~100%에서 본문 칸이 너무
+// 좁아지므로 30~60%로 눌러 매핑한다(작게 40%→30%, 보통 70%→45%, 가득 100%→60%).
+export function photoSideWidthOf(a, kind = 'general') {
+  return Math.round(30 + (photoSizeOf(a, kind) - PHOTO_SIZE_MIN) * 0.5);
+}
+// 지면에 실릴 사진 너비(%): 위 배치는 크기 그대로, 옆 배치는 눌린 너비.
+export function photoWidthOf(a, kind = 'general') {
+  return photoPosOf(a, kind) === 'top'
+    ? photoSizeOf(a, kind) : photoSideWidthOf(a, kind);
+}
+
+// 본문+사진 높이: 위 배치는 사진 높이가 그대로 더해지고, 옆 배치는 본문이
+// 사진 옆으로 흐르므로 사진 높이만큼은 본문과 겹친다. 옆 본문 칸이 좁아져
+// 줄 수가 늘어나는 몫은 겹치는 구간 비율로 어림한다.
+function bodyPhotoHeight(a, kind, spec) {
+  const cpl = kind === 'lead' ? spec.leadCpl : spec.genCpl;
+  const photoFull = kind === 'lead' ? spec.leadPhoto : spec.genPhoto;
+  const captionH = a.photoCaption ? (kind === 'lead' ? 26 : 24) : 0;
+  const textH = linesOf(a.body, cpl) * spec.lh;
+  if (!a.photo) return textH;
+  if (photoPosOf(a, kind) === 'top') {
+    return photoFull * (photoSizeOf(a, kind) / 100) + captionH + textH;
+  }
+  const sideFrac = photoSideWidthOf(a, kind) / 100;
+  const photoH = photoFull * sideFrac + captionH;
+  // 사진 옆 구간에서는 본문 너비가 (1-sideFrac)으로 줄어 줄이 늘어난다.
+  // 사진 높이를 채우는 데 필요한 본문 분량을 빼고 나머지는 전체 너비로 본다.
+  const besideLines = Math.ceil(photoH / spec.lh);
+  const besideChars = besideLines * cpl * (1 - sideFrac);
+  const totalChars = String(a.body || '').length;
+  const restLines = Math.max(0, Math.ceil((totalChars - besideChars) / cpl));
+  const flowH = (besideLines + restLines) * spec.lh;
+  return Math.max(photoH, flowH);
+}
+
 function articleHeight(a, kind, spec) {
   if (kind === 'lead') {
     return 26 + linesOf(a.title, spec.leadTitleCpl) * 45
       + (a.subtitle ? 30 : 0) + 28
-      + (a.photo ? spec.leadPhoto * (photoSizeOf(a, 'lead') / 100)
-        + (a.photoCaption ? 26 : 0) : 0)
-      + linesOf(a.body, spec.leadCpl) * spec.lh + 96; // 인용구 포함
+      + bodyPhotoHeight(a, 'lead', spec) + 96; // 인용구 포함
   }
   if (kind === 'general') {
     return 26 + linesOf(a.title, spec.genTitleCpl) * 29
       + (a.subtitle ? 26 : 0) + 26
-      + (a.photo ? spec.genPhoto * (photoSizeOf(a, 'general') / 100)
-        + (a.photoCaption ? 24 : 0) : 0)
-      + linesOf(a.body, spec.genCpl) * spec.lh + 78; // 인용구 포함
+      + bodyPhotoHeight(a, 'general', spec) + 78; // 인용구 포함
   }
   return linesOf(a.title, spec.shortTitleCpl) * 22
     + linesOf(a.body, spec.shortCpl) * spec.lh + 30;
@@ -163,6 +203,7 @@ export function paginateArticles(articles, size) {
       photo: typeof a.photo === 'string' ? a.photo : '',
       photoCaption: String(a.photoCaption || ''),
       photoSize: hasManualPhotoSize(a) ? Math.round(Number(a.photoSize)) : null,
+      photoPos: hasManualPhotoPos(a) ? a.photoPos : null,
     }));
   // 머리기사는 순서의 첫 기사다. 예전에는 사진 있는 기사/가장 긴 기사를
   // 자동으로 골라서, 선생님이 화살표·드래그로 순서를 바꿔도 머리기사가
