@@ -1401,6 +1401,20 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
 }
 
 /* ---------------- 선생님 편집 ---------------- */
+// 기사 초고 워크북 다운로드: 파일은 별도 청크로 늦게 불러온다.
+async function downloadWorkbook(kind) {
+  const mod = await import('./workbook-files.js');
+  const b64 = kind === 'hwpx' ? mod.WORKBOOK_HWPX_B64 : mod.WORKBOOK_PDF_B64;
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const type = kind === 'hwpx'
+    ? 'application/vnd.hancom.hwpx' : 'application/pdf';
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `학급신문-기사-초고-워크북.${kind}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, initialArchive, onRoomDeleted }) {
   const [articles, setArticles] = useState([]);
   const [studentsText, setStudentsText] = useState('');
@@ -2204,6 +2218,13 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             </button>
           ))}
         </nav>
+        <div className="workbook-download">
+          <strong>기사 초고 워크북</strong>
+          <div>
+            <button type="button" onClick={() => downloadWorkbook('hwpx')}>한글 받기</button>
+            <button type="button" onClick={() => downloadWorkbook('pdf')}>PDF 받기</button>
+          </div>
+        </div>
         <div className="accepting-toggle">
           <button type="button" role="switch" aria-checked={roomSettings.acceptingArticles}
             className={`switch${roomSettings.acceptingArticles ? ' on' : ''}`}
