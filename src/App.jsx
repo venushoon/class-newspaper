@@ -620,9 +620,9 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
                 ))}
             </div>
             <div className="my-room-actions">
-              <button type="button" className="primary" disabled={busy || r.code === currentCode}
+              <button type="button" className="primary" disabled={busy}
                 onClick={() => onEnter(r.code, r)}>
-                {r.code === currentCode ? '지금 이 방' : currentCode ? '이 방으로 전환' : '편집실 열기'}
+                {r.code === currentCode ? '지금 이 방 · 신문 목록으로' : currentCode ? '이 방으로 전환' : '편집실 열기'}
               </button>
               <button type="button" disabled={busy}
                 onClick={() => (editingCode === r.code
@@ -837,7 +837,9 @@ export default function App() {
           ) : (
             <>
               <button className={view === 'teacher' ? 'on' : ''} onClick={() => setView('teacher')}>선생님 편집</button>
-              <button className={view === 'preview' ? 'on' : ''} disabled={!room} onClick={() => setView('preview')}>지면 보기</button>
+              <button className={view === 'preview' ? 'on' : ''}
+                onClick={() => (room ? setView('preview')
+                  : showToast('방을 먼저 열어 주세요. 선생님 편집에서 내 방을 골라 편집실을 열면 지면을 볼 수 있어요.'))}>지면 보기</button>
             </>
           )}
         </nav>
@@ -1936,10 +1938,17 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               {[['papers', '신문 목록'], ['articles', '기사 검토'], ['roster', '명단'],
                 ['invite', '참여 안내'], ['settings', '신문 설정'], ['ai', 'AI 설정'],
                 ['rooms', '내 방']].map(([key, label]) => (
-                <button key={key} type="button" disabled={key !== 'rooms'}
+                <button key={key} type="button"
                   aria-current={key === 'rooms' ? 'page' : undefined}
                   className={key === 'rooms' ? 'on' : ''}
-                  title={key === 'rooms' ? undefined : '방을 먼저 열어 주세요'}>
+                  title={key === 'rooms' ? undefined : '방을 먼저 열어 주세요'}
+                  onClick={() => {
+                    if (key !== 'rooms') {
+                      showToast('방을 먼저 열어 주세요. 아래 내 방 목록에서 편집실 열기를 누르거나 새 방을 만들어 주세요.');
+                    }
+                    document.getElementById('teacher-rooms-card')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}>
                   {label}
                 </button>
               ))}
@@ -1956,7 +1965,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             </p>
           </aside>
           <div className="teacher-content">
-            <main className="card rooms-card">
+            <main className="card rooms-card" id="teacher-rooms-card">
               <p className="role-tag">선생님용</p>
               <h2>편집실 열기</h2>
               <div className="account-row">
@@ -1971,7 +1980,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               {roomCount !== null && (roomCount === 0 || showCreate ? (
                 <CreateRoomForm authUser={authUser} showToast={showToast} onRoomReady={onLogin} />
               ) : (
-                <button type="button" className="primary" disabled={busy}
+                <button type="button" className="primary"
                   onClick={() => setShowCreate(true)}>새 신문 방 만들기</button>
               ))}
             </main>
@@ -3107,7 +3116,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             <CreateRoomForm authUser={authUser} showToast={showToast}
               onRoomReady={(code, data) => { setShowCreate(false); switchRoom(code, data); }} />
           ) : (
-            <button type="button" className="primary" disabled={busy}
+            <button type="button" className="primary"
               onClick={() => setShowCreate(true)}>새 신문 방 만들기</button>
           )}
         </main>
