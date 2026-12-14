@@ -1389,6 +1389,40 @@ function WriteArticle({ room, studentName, authUser, showToast, onSubmitted, onR
             {a.status === 'approved' && (
               <p className="hint">승인 도장을 받았어요. 신문에 실려요.</p>
             )}
+            <details className="my-article-body">
+              <summary>내가 쓴 기사 보기</summary>
+              {textOf(a.subtitle).trim() && <p className="hint">{textOf(a.subtitle)}</p>}
+              <p>{textOf(a.body)}</p>
+              {a.useQuote === true && textOf(a.quote).trim() && (
+                <blockquote>{textOf(a.quote)}</blockquote>
+              )}
+              {typeof a.photo === 'string' && a.photo.startsWith('data:image/') ? (
+                <figure>
+                  <img src={a.photo} alt="내가 첨부한 사진" />
+                  {textOf(a.photoCaption).trim() && (
+                    <figcaption>{textOf(a.photoCaption)}</figcaption>
+                  )}
+                </figure>
+              ) : (
+                <p className="hint">첨부한 사진이 없어요.</p>
+              )}
+            </details>
+            {a.status === 'rejected' && (
+              <button type="button" className="primary" onClick={() => {
+                setType(ARTICLE_TYPES.includes(a.type) ? a.type : ARTICLE_TYPES[0]);
+                setTitle(textOf(a.title));
+                setSubtitle(textOf(a.subtitle));
+                setBody(textOf(a.body));
+                setPhoto(typeof a.photo === 'string' && a.photo.startsWith('data:image/') ? a.photo : '');
+                setPhotoCaption(textOf(a.photoCaption));
+                setQuote(textOf(a.quote));
+                setUseQuote(a.useQuote === true);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+                showToast('반려된 기사를 불러왔어요. 고쳐서 다시 제출해 주세요.');
+              }}>
+                수정해서 다시 제출하기
+              </button>
+            )}
           </article>
         ))}
         <p className="hint">

@@ -1256,6 +1256,19 @@ button.big { white-space: normal; line-height: 1.3; overflow-wrap: break-word; }
   border-left: 6px solid #8a8a8a; padding-left: 14px;
 }
 .my-article-row .hint { margin: 8px 0 0; }
+.my-article-body { margin: 10px 0; }
+.my-article-body summary {
+  cursor: pointer; font-weight: 700; min-height: 44px;
+  display: flex; align-items: center;
+}
+.my-article-body p { line-height: 1.7; white-space: pre-wrap; overflow-wrap: break-word; }
+.my-article-body blockquote {
+  border-left: 4px solid var(--pencil); margin: 10px 0; padding: 4px 12px;
+  line-height: 1.6;
+}
+.my-article-body figure { margin: 10px 0; }
+.my-article-body img { max-width: 100%; border-radius: 6px; display: block; }
+.my-article-body figcaption { font-size: 14px; margin-top: 6px; }
 .reject-reason {
   background: #fdf0ee; border: 1.5px dashed var(--stamp); border-radius: 6px;
   padding: 10px 14px; margin: 10px 0; line-height: 1.6;
