@@ -8,7 +8,7 @@ import {
   db, initError, ensureAnonymousAuth, watchAuth, signInWithGoogle, signOutTeacher,
 } from './firebase.js';
 import PaperList, {
-  parentLink, parentNoticeText, PublishedLinkBox, thumbOfArticles,
+  parentLink, parentNoticeText, PublishedLinkBox, thumbOfArticles, QrModal, displayLink,
 } from './paper-list.jsx';
 import { textOf, byOrder, roomLink, isPubId, copyText as copyTextUtil } from './util.js';
 import {
@@ -2374,21 +2374,6 @@ function DesignSettings({ form, setForm, showToast }) {
   );
 }
 
-/* 학부모 링크 QR: 링크가 있는 발행호마다 자동 생성한다. */
-function ParentQr({ link, label }) {
-  const [url, setUrl] = useState('');
-  useEffect(() => {
-    let alive = true;
-    if (!link) { setUrl(''); return; }
-    import('qrcode')
-      .then((m) => m.default.toDataURL(link, { width: 320, margin: 2 }))
-      .then((u) => { if (alive) setUrl(u); })
-      .catch(() => { if (alive) setUrl(''); });
-    return () => { alive = false; };
-  }, [link]);
-  return url ? <img className="parent-qr" src={url} alt={`${label} QR 코드`} /> : null;
-}
-
 /* 신문 설정 폼: 미리보기 옆 패널(현재 호)과 지난호 미리보기 패널이 함께 쓴다.
    값을 바꾸면 패널을 연 화면의 지면에 바로 반영되고, 저장은 버튼으로 한다. */
 function NewspaperSettingsFields({
@@ -2655,7 +2640,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [publicViews, setPublicViews] = useState({}); // pubId -> 학부모 조회수
   const [archiveSnapshots, setArchiveSnapshots] = useState({}); // 호수 -> 발행 스냅샷
   const migratedRoomRef = useRef('');
-  const [qrUrl, setQrUrl] = useState('');
+  const [qrModal, setQrModal] = useState(null); // {title,big,note,link} QR 크게 보기 창
   const [lastPublished, setLastPublished] = useState(null); // {issue, date} 방금 발행한 호
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
   // 구글 계정이 이 기자실의 주인일 때만 편집 화면을 연다.
@@ -2833,19 +2818,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     return () => { alive = false; };
   }, [loggedIn, archive, includeCurrent, room?.code, currentIssue, publishedEmpty, publishedKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 참여 안내 QR은 학생 참여 링크(?code=참여번호)로 만든다. 참여번호가
-  // 아직 없으면 QR을 만들지 않는다. 훅 순서 위반을 피하려고 loggedIn
-  // 조건부 반환보다 위에 두고, qrcode는 동적 import로 나눈다.
   const currentJoinCode = joinCodeOf(room);
-  useEffect(() => {
-    if (!loggedIn || tab !== 'invite' || !currentJoinCode) { setQrUrl(''); return; }
-    let alive = true;
-    import('qrcode')
-      .then((m) => m.default.toDataURL(roomLink('code', currentJoinCode), { width: 480, margin: 2 }))
-      .then((url) => { if (alive) setQrUrl(url); })
-      .catch(() => { if (alive) setQrUrl(''); });
-    return () => { alive = false; };
-  }, [loggedIn, tab, currentJoinCode]);
 
   const googleLogin = async () => {
     setBusy(true);
@@ -4096,85 +4069,107 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       {tab === 'invite' && (
         <main className="card invite-card">
           <h2>참여 안내</h2>
-          {currentJoinCode ? (
-            <>
-              {qrUrl
-                ? <img className="invite-qr" src={qrUrl} alt="학생 참여 QR 코드" />
-                : <p className="hint">QR 코드를 만드는 중이에요…</p>}
-              <p className="invite-code-line">
-                QR을 찍거나 참여번호 <strong className="big-code">{currentJoinCode}</strong>와
-                자기 이름을 넣으면 돼요.
-              </p>
-              <h3>학생 참여 링크</h3>
-              <p className="link-box">{roomLink('code', currentJoinCode)}</p>
-              <button className="primary" onClick={() => copyLink('code', '학생 참여')}>참여 링크 복사</button>
-            </>
-          ) : (
-            <p className="hint">
-              아직 학생 참여번호가 없어요. 아래에서 참여번호를 설정하면
-              학생이 그 번호와 자기 이름으로 입장할 수 있어요.
-            </p>
-          )}
-          <JoinCodeSettings key={`${room.code}-${currentJoinCode}`}
-            room={room} authUser={authUser} busy={busy} setBusy={setBusy}
-            showToast={showToast} onRoomChange={onRoomChange} />
-          <h3>학부모용 발행신문 링크</h3>
-          <p className="hint">
-            발행한 호만 참여번호 입력 없이 읽기 전용으로 열려요. 만드는 중인 호와 학생 참여번호는 노출되지 않아요.
-            참여번호를 바꾸면 옛 참여번호와 옛 참여 링크는 바로 못 쓰게 돼요.
-          </p>
-          {publishedIssues.length === 0
-            ? <p className="hint">아직 발행한 신문이 없어요. 첫 호를 발행하면 학부모용 링크가 생겨요.</p>
-            : [...publishedIssues].reverse().map((rec, i) => {
-              const link = parentLink(rec.pubId);
-              return (
-                <div key={rec.issue} className="parent-link-row">
-                  <strong>
-                    제{rec.issue}호{rec.date ? ` · ${rec.date}` : ''}{i === 0 ? ' (최신)' : ''}
-                    {rec.publicHidden ? ' · 공개 중단' : ''}
-                  </strong>
-                  {link && !rec.publicHidden ? (
-                    <>
-                      <p className="link-box">{link}</p>
-                      <div className="row wrap parent-qr-row">
-                        <ParentQr link={link} label={`제${rec.issue}호 학부모용 링크`} />
-                        <span className="hint">
-                          QR을 찍으면 바로 열려요 · 조회수 {publicViews[rec.pubId] ?? Number(rec.views) ?? 0}회
-                        </span>
-                      </div>
-                      <div className="row wrap">
-                        <button className="primary"
-                          onClick={() => copyText(link, `제${rec.issue}호 학부모용 링크`)}>
-                          제{rec.issue}호 링크 복사
-                        </button>
-                        <button onClick={() => window.open(link, '_blank', 'noopener,noreferrer')}>
-                          학부모 화면 미리보기
-                        </button>
-                        {i === 0 && (
-                          <button onClick={() => copyText(parentNoticeText(room, rec), '가정통신문 안내 문구')}>
-                            가정통신문 문구 복사
-                          </button>
-                        )}
-                      </div>
-                      {i === 0 && <p className="notice-preview">{parentNoticeText(room, rec)}</p>}
-                    </>
-                  ) : rec.publicHidden && isPubId(rec.pubId) ? (
-                    <div className="row wrap">
-                      <span className="hint">공개가 중단된 호예요. 같은 링크로 다시 공개할 수 있어요.</span>
-                      <button disabled={busy} onClick={() => togglePublicVisibility(rec)}>다시 공개</button>
-                    </div>
-                  ) : (
-                    <div className="row wrap">
-                      <span className="hint">아직 공개 링크가 없어요. 지금 승인된 기사 기준으로 링크를 만들 수 있어요.</span>
-                      <button disabled={busy} onClick={() => createPublicLink(rec)}>공개 링크 만들기</button>
-                    </div>
-                  )}
+          <section className="invite-section">
+            <div className="invite-section-head">
+              <h3>학생 참여</h3>
+              <span className="hint">QR을 찍거나 참여번호와 자기 이름을 넣으면 돼요.</span>
+            </div>
+            {currentJoinCode ? (
+              <>
+                <div className="invite-line">
+                  <div className="invite-code">
+                    <span className="invite-code-label">참여번호</span>
+                    <strong className="big-code">{currentJoinCode}</strong>
+                  </div>
+                  <div className="invite-actions">
+                    <button type="button" className="primary" onClick={() => setQrModal({
+                      title: '학생 참여 QR', big: currentJoinCode,
+                      note: 'QR을 찍거나 참여번호와 자기 이름을 넣으면 돼요.',
+                      link: roomLink('code', currentJoinCode),
+                    })}>QR 크게 보기</button>
+                    <button type="button" onClick={() => copyLink('code', '학생 참여')}>링크 복사</button>
+                  </div>
                 </div>
-              );
-            })}
-          <p className="hint">
+                <p className="invite-link" title={roomLink('code', currentJoinCode)}>
+                  <span className="invite-link-label">참여 링크</span>
+                  <span className="invite-link-text">{displayLink(roomLink('code', currentJoinCode))}</span>
+                </p>
+              </>
+            ) : (
+              <p className="hint">
+                아직 학생 참여번호가 없어요. 아래에서 참여번호를 설정하면
+                학생이 그 번호와 자기 이름으로 입장할 수 있어요.
+              </p>
+            )}
+            <JoinCodeSettings key={`${room.code}-${currentJoinCode}`}
+              room={room} authUser={authUser} busy={busy} setBusy={setBusy}
+              showToast={showToast} onRoomChange={onRoomChange} />
+          </section>
+          <section className="invite-section">
+            <div className="invite-section-head">
+              <h3>학부모용 발행신문</h3>
+              <span className="hint">발행한 호만 참여번호 없이 읽기 전용으로 열려요.</span>
+            </div>
+            {publishedIssues.length === 0
+              ? <p className="hint">아직 발행한 신문이 없어요. 첫 호를 발행하면 학부모용 링크가 생겨요.</p>
+              : [...publishedIssues].reverse().map((rec, i) => {
+                const link = parentLink(rec.pubId);
+                return (
+                  <div key={rec.issue} className="parent-link-row">
+                    <div className="parent-line">
+                      <strong className="parent-line-title">
+                        제{rec.issue}호{rec.date ? ` · ${rec.date}` : ''}{i === 0 ? ' (최신)' : ''}
+                        {rec.publicHidden ? ' · 공개 중단' : ''}
+                        {link && !rec.publicHidden
+                          ? ` · 조회수 ${publicViews[rec.pubId] ?? Number(rec.views) ?? 0}회` : ''}
+                      </strong>
+                      {link && !rec.publicHidden ? (
+                        <div className="invite-actions">
+                          <button type="button"
+                            onClick={() => window.open(link, '_blank', 'noopener,noreferrer')}>보기</button>
+                          <button type="button"
+                            onClick={() => copyText(link, `제${rec.issue}호 학부모용 링크`)}>링크 복사</button>
+                          <button type="button" onClick={() => setQrModal({
+                            title: `제${rec.issue}호 학부모용 QR`,
+                            big: `${room.name} 제${rec.issue}호`,
+                            note: 'QR을 찍으면 발행신문이 바로 열려요.', link,
+                          })}>QR</button>
+                          {i === 0 && (
+                            <button type="button"
+                              onClick={() => copyText(parentNoticeText(room, rec), '가정통신문 안내 문구')}>
+                              가정통신문 문구 복사
+                            </button>
+                          )}
+                        </div>
+                      ) : rec.publicHidden && isPubId(rec.pubId) ? (
+                        <div className="invite-actions">
+                          <span className="hint">같은 링크로 다시 공개할 수 있어요.</span>
+                          <button type="button" disabled={busy}
+                            onClick={() => togglePublicVisibility(rec)}>다시 공개</button>
+                        </div>
+                      ) : (
+                        <div className="invite-actions">
+                          <span className="hint">아직 공개 링크가 없어요.</span>
+                          <button type="button" disabled={busy}
+                            onClick={() => createPublicLink(rec)}>공개 링크 만들기</button>
+                        </div>
+                      )}
+                    </div>
+                    {i === 0 && link && !rec.publicHidden && (
+                      <details className="notice-details">
+                        <summary>가정통신문 문구 보기</summary>
+                        <p className="notice-preview">{parentNoticeText(room, rec)}</p>
+                      </details>
+                    )}
+                  </div>
+                );
+              })}
+          </section>
+          <p className="hint invite-foot">
+            참여번호를 바꾸면 옛 참여번호와 옛 참여 링크는 바로 못 쓰게 돼요.
             선생님 편집실은 구글 로그인으로만 열리니, 따로 교사용 링크는 없어요.
           </p>
+          {qrModal && <QrModal {...qrModal} onClose={() => setQrModal(null)} />}
         </main>
       )}
       {tab === 'rooms' && (
@@ -4230,15 +4225,15 @@ function JoinCodeSettings({ room, authUser, busy, setBusy, showToast, onRoomChan
     } finally { setBusy(false); }
   };
   return (
-    <div className="join-code-settings">
-      <h3>{current ? '참여번호 바꾸기' : '참여번호 설정하기'}</h3>
-      <div className="row wrap">
+    <details className="join-code-settings" open={!current}>
+      <summary>{current ? '참여번호 바꾸기' : '참여번호 설정하기'}</summary>
+      <div className="join-code-line">
         <input value={input} maxLength={20} autoComplete="off"
           aria-label="학생 참여번호" placeholder="예: 우리반-신문!2026"
           onChange={(e) => setInput(e.target.value.replace(/\s/g, '').slice(0, 20))}
           onKeyDown={(e) => e.key === 'Enter' && save()} />
-        <button type="button" className="primary" disabled={busy} onClick={save}>
-          {current ? '참여번호 바꾸기' : '참여번호 설정'}
+        <button type="button" disabled={busy} onClick={save}>
+          {current ? '바꾸기' : '설정하기'}
         </button>
       </div>
       <p className="hint">
@@ -4246,7 +4241,7 @@ function JoinCodeSettings({ room, authUser, busy, setBusy, showToast, onRoomChan
         다른 기자실과 겹치는 번호는 쓸 수 없고, 쉽게 맞힐 수 있는 번호는 피해 주세요.
         {current ? ' 바꾸면 옛 참여번호는 바로 무효가 돼요.' : ''}
       </p>
-    </div>
+    </details>
   );
 }
 

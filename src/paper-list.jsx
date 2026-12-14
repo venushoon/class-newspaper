@@ -14,21 +14,46 @@ export const parentNoticeText = (room, rec) => {
     + `아래 링크를 누르면 코드 입력 없이 신문을 보실 수 있어요.\n${link}\n`
     + '이전 링크는 더 이상 열리지 않으니 새 링크로 다시 들어와 주세요.';
 };
-function ParentQrImage({ link, label }) {
+/* QR 크게 보기 창: 학생 참여·학부모 링크가 함께 쓴다.
+   평소 화면에는 QR을 깔지 않고, 교실 화면에 띄울 때만 크게 연다. */
+export function QrModal({ title, big, note, link, onClose }) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     let alive = true;
-    if (!link) { setUrl(''); return; }
     import('qrcode')
-      .then((m) => m.default.toDataURL(link, { width: 320, margin: 2 }))
+      .then((m) => m.default.toDataURL(link, { width: 720, margin: 2 }))
       .then((u) => { if (alive) setUrl(u); })
       .catch(() => { if (alive) setUrl(''); });
-    return () => { alive = false; };
-  }, [link]);
-  return url ? <img className="parent-qr" src={url} alt={`${label} QR 코드`} /> : null;
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => { alive = false; window.removeEventListener('keydown', onKey); };
+  }, [link, onClose]);
+  return (
+    <div className="qr-modal-backdrop no-print" role="presentation" onClick={onClose}>
+      <div className="qr-modal" role="dialog" aria-modal="true" aria-label={title}
+        onClick={(e) => e.stopPropagation()}>
+        <div className="qr-modal-head">
+          <strong>{title}</strong>
+          <button type="button" className="qr-modal-close" autoFocus onClick={onClose}>닫기</button>
+        </div>
+        {url
+          ? <img className="qr-modal-img" src={url} alt={`${title} QR 코드`} />
+          : <p className="hint">QR 코드를 만드는 중이에요…</p>}
+        {big && <p className="qr-modal-big">{big}</p>}
+        {note && <p className="qr-modal-note">{note}</p>}
+      </div>
+    </div>
+  );
 }
+
+/* 링크 표시는 인코딩을 풀어 짧게 보여 준다(복사는 원래 링크 그대로). */
+export function displayLink(link) {
+  try { return decodeURIComponent(link); } catch { return link; }
+}
+
 // 발행 직후 학부모 링크 복사 패널(발행한 화면에 그대로 띄운다).
 export function PublishedLinkBox({ room, record, showToast, onClose }) {
+  const [qrOpen, setQrOpen] = useState(false);
   const link = parentLink(record?.pubId);
   return (
     <div className="published-link-box no-print" role="status">
@@ -39,24 +64,29 @@ export function PublishedLinkBox({ room, record, showToast, onClose }) {
       </p>
       {link ? (
         <>
-          <p className="link-box">{link}</p>
-          <div className="row wrap parent-qr-row">
-            <ParentQrImage link={link} label={`제${record.issue}호 학부모용 링크`} />
-            <span className="hint">QR을 찍으면 바로 열려요 · 조회수 {Number(record.views) || 0}회</span>
-          </div>
-          <div className="row wrap">
+          <p className="invite-link" title={link}>
+            <span className="invite-link-label">학부모 링크</span>
+            <span className="invite-link-text">{displayLink(link)}</span>
+            <span className="hint">조회수 {Number(record.views) || 0}회</span>
+          </p>
+          <div className="row wrap published-link-actions">
             <button className="primary"
               onClick={() => copyText(link, `제${record.issue}호 학부모용 링크`, showToast)}>
-              학부모용 링크 복사
+              링크 복사
             </button>
             <button onClick={() => copyText(parentNoticeText(room, record), '가정통신문 안내 문구', showToast)}>
               가정통신문 문구 복사
             </button>
-            <button onClick={() => window.open(link, '_blank', 'noopener,noreferrer')}>
-              학부모 화면 미리보기
-            </button>
+            <button onClick={() => window.open(link, '_blank', 'noopener,noreferrer')}>보기</button>
+            <button onClick={() => setQrOpen(true)}>QR 크게 보기</button>
             <button onClick={onClose}>닫기</button>
           </div>
+          {qrOpen && (
+            <QrModal title={`제${record.issue}호 학부모용 QR`}
+              big={`${room.name} 제${record.issue}호`}
+              note="QR을 찍으면 발행신문이 바로 열려요." link={link}
+              onClose={() => setQrOpen(false)} />
+          )}
         </>
       ) : (
         <div className="row wrap">
@@ -108,6 +138,7 @@ export default function PaperList({
   const [paperPrefs, setPaperPrefs] = useState(loadPaperListPrefs);
   const [paperSearch, setPaperSearch] = useState('');
   const [paperYear, setPaperYear] = useState('');
+  const [qrModal, setQrModal] = useState(null);
   // 보기 방식(목록 기본/그리드)은 이 브라우저에 기억한다. 그리드 썸네일은 작게 고정.
   useEffect(() => {
     try { localStorage.setItem(PAPER_LIST_PREFS_KEY, JSON.stringify(paperPrefs)); } catch {}
@@ -283,11 +314,12 @@ export default function PaperList({
                               <button disabled={busy} onClick={() => togglePublicVisibility(card)}>
                                 공개 중단
                               </button>
-                              <span className="row wrap parent-qr-row">
-                                <ParentQrImage link={parentLink(card.pubId)}
-                                  label={`제${card.issue}호 학부모용 링크`} />
-                                <span className="hint">학부모 링크 QR · 조회수 {publicViews[card.pubId] ?? Number(card.views) ?? 0}회</span>
-                              </span>
+                              <button type="button" onClick={() => setQrModal({
+                                title: `제${card.issue}호 학부모용 QR`,
+                                big: `${room.name} 제${card.issue}호`,
+                                note: 'QR을 찍으면 발행신문이 바로 열려요.',
+                                link: parentLink(card.pubId),
+                              })}>QR 크게 보기</button>
                             </>
                           ) : isPubId(card.pubId) && card.publicHidden ? (
                             <button className="primary" disabled={busy}
@@ -330,6 +362,7 @@ export default function PaperList({
             + '호마다 새 쪽으로 한 파일에 저장해요.'}
       </p>
     </details>
+    {qrModal && <QrModal {...qrModal} onClose={() => setQrModal(null)} />}
   </section>
 </main>
   );

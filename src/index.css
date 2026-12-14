@@ -2893,3 +2893,90 @@ html { scrollbar-gutter: stable; }
   }
   .my-room-card .my-room-line .my-room-actions > button.danger { flex: 0 1 auto; }
 }
+
+/* 참여 안내 개편: 한 줄씩, QR은 크게 보기 창에서만 */
+.invite-card { text-align: left; }
+.invite-section { padding: 6px 0 18px; }
+.invite-section + .invite-section { border-top: 2px dashed #c3d4c6; padding-top: 16px; }
+.invite-section-head {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin-bottom: 10px;
+}
+.invite-section-head h3 { margin: 0; }
+.invite-section-head .hint { margin: 0; }
+.invite-line, .parent-line {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
+}
+.invite-code { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.invite-code-label { font-weight: 700; color: var(--muted); white-space: nowrap; }
+.invite-code .big-code {
+  font-family: var(--display); font-weight: 700; font-size: clamp(28px, 5vw, 40px);
+  letter-spacing: 1px; color: var(--stamp); overflow-wrap: anywhere; line-height: 1.2;
+}
+.invite-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto;
+}
+.invite-card .invite-actions button,
+.invite-card .join-code-line button,
+.qr-modal-close {
+  min-height: 40px; padding: 0 16px; font-size: 15px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.invite-card .invite-actions button.primary { width: auto; }
+.invite-link {
+  display: flex; gap: 10px; align-items: baseline; margin: 10px 0 0;
+  font-size: 14.5px; color: var(--muted); min-width: 0;
+}
+.invite-link-label { font-weight: 700; white-space: nowrap; }
+.invite-link-text {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.join-code-settings { margin-top: 14px; }
+.join-code-settings summary {
+  cursor: pointer; font-weight: 700; font-size: 15.5px; padding: 6px 0;
+  width: fit-content;
+}
+.join-code-line { display: flex; gap: 8px; align-items: stretch; margin-top: 8px; }
+.join-code-line input { flex: 1 1 auto; min-width: 0; min-height: 40px; font-size: 17px; }
+.join-code-settings .hint { margin-top: 8px; }
+.parent-link-row { border-top: 1.5px solid #dde7dc; padding: 12px 0; }
+.parent-link-row:first-of-type { border-top: none; padding-top: 2px; }
+.parent-line-title { font-size: 16.5px; overflow-wrap: anywhere; }
+.notice-details { margin-top: 8px; }
+.notice-details summary { cursor: pointer; font-weight: 700; font-size: 14.5px; width: fit-content; }
+.notice-details .notice-preview { margin-top: 8px; }
+.invite-foot { margin-top: 4px; }
+
+/* QR 크게 보기 창: 교실 화면용 */
+.qr-modal-backdrop {
+  position: fixed; inset: 0; z-index: 90; background: rgba(18, 38, 29, .72);
+  display: flex; align-items: center; justify-content: center; padding: 18px;
+}
+.qr-modal {
+  background: var(--paper); border-radius: 10px; padding: 18px 22px 22px;
+  width: min(640px, 100%); max-height: calc(100vh - 36px); overflow: auto;
+  text-align: center; box-shadow: 8px 10px 0 rgba(0, 0, 0, .35);
+}
+.qr-modal-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-bottom: 10px; text-align: left;
+}
+.qr-modal-head strong { font-family: var(--display); font-size: 24px; }
+.qr-modal-img {
+  width: min(520px, 82vw, 62vh); height: auto; display: block; margin: 0 auto;
+  background: #fff; padding: 10px;
+}
+.qr-modal-big {
+  font-family: var(--display); font-weight: 700; color: var(--stamp);
+  font-size: clamp(30px, 6vw, 48px); letter-spacing: 1px; line-height: 1.25;
+  margin: 12px 0 4px; overflow-wrap: anywhere;
+}
+.qr-modal-note { margin: 4px 0 0; font-size: 17px; }
+
+@media (max-width: 640px) {
+  .invite-actions { margin-left: 0; width: 100%; }
+  .invite-actions button { flex: 1 1 auto; }
+  .parent-line .invite-actions .hint { flex: 1 1 100%; }
+  .invite-link-text { white-space: normal; overflow-wrap: anywhere; }
+}
+.published-link-actions button { min-height: 40px; padding: 0 16px; font-size: 15px; font-weight: 700; }
+.published-link-box .invite-link { margin: 10px 0; }
