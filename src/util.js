@@ -6,10 +6,11 @@ export const textOf = (v, fallback = '') => (v == null ? fallback : String(v));
 // 기사 정렬: order(제출 시각 ms) 오름차순. 값이 없으면 0으로 본다.
 export const byOrder = (a, b) => (Number(a?.order) || 0) - (Number(b?.order) || 0);
 
-// 참여 링크(?code=코드)를 만든다.
+// 참여 링크(?code=참여번호)를 만든다. 한글·특수기호 참여번호가 깨지지
+// 않게 값을 인코딩한다.
 export const roomLink = (kind, code, issue) =>
-  `${window.location.origin}${window.location.pathname}?${kind}=${code}`
-  + (issue != null && issue !== '' ? `&issue=${issue}` : '');
+  `${window.location.origin}${window.location.pathname}?${kind}=${encodeURIComponent(code)}`
+  + (issue != null && issue !== '' ? `&issue=${encodeURIComponent(issue)}` : '');
 
 // 학부모 공개본 ID(Firestore 자동 ID 20자) 형식 확인 및 링크(?view=pubId) 생성.
 export const isPubId = (v) => /^[A-Za-z0-9]{20}$/.test(String(v || ''));

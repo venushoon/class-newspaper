@@ -43,13 +43,17 @@ rules_version = '2';
 //   하위 articles에 승인 기사 스냅샷만 복사한다(방 코드·학생 명단·uid 제외).
 //   학부모 링크(?view=pubId)는 로그인 없이 ready=true인 공개 문서만 읽는다.
 //   ready=false(분할 발행 중간 상태) 동안에는 주인 외 읽기를 차단한다.
+// - 학생 참여번호: 선생님이 직접 정한다(영어·한글·숫자·특수기호 혼합,
+//   공백 없이 4~20자). 방 문서 ID(내부 번호)와 분리해 joinCodes 매핑
+//   문서로 조회하므로, 참여번호를 바꾸면 매핑 교체만으로 옛 번호가 즉시
+//   무효가 되고 방·기사는 그대로다. 매핑은 목록 조회를 차단하고 단건
+//   조회만 로그인 후 허용한다. 중복은 매핑 문서가 이미 있으면 다른 방
+//   주인의 생성/수정이 거부되어 막힌다.
 // - 한계: rooms/{code} get과 승인 기사 읽기는 signedIn()(익명 로그인 포함)으로
-//   제한하지만, 익명 로그인은 누구나 만들 수 있어 코드 대입을 막는 효과는 작다.
-//   방 코드는 2~9 숫자 8자리(16,777,216가지)지만 코드를 알면 명단과 승인 기사를
-//   읽을 수 있고, 학생 이름만으로 본인 확인은 안 되며 제출 횟수 제한이 없다.
-//   우리 학급 전용이라는 전제의 설계다.
-//   구형 ?view=코드 링크는 앱에서 차단하지만 이미 보낸 코드 자체는 학생 입장에
-//   계속 쓰일 수 있으므로 필요 시 새 방을 만들어 전환한다.
+//   제한하지만, 익명 로그인은 누구나 만들 수 있어 참여번호 대입을 막는
+//   효과는 작다. 참여번호를 알면 명단과 승인 기사를 읽을 수 있고, 학생
+//   이름만으로 본인 확인은 안 되며 제출 횟수 제한이 없다. 우리 학급
+//   전용이라는 전제의 설계다. 참여번호가 새면 참여 안내에서 바꾸면 된다.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -208,11 +212,17 @@ service cloud.firestore {
         && d.get('editorName', '') is string
         && d.get('editorName', '').size() <= 40
         && d.get('editorNote', '') is string
-        && d.get('editorNote', '').size() <= 1000;
+        && d.get('editorNote', '').size() <= 1000
+        && (!('joinCode' in d)
+          || (d.joinCode is string
+            && d.joinCode.size() >= 4
+            && d.joinCode.size() <= 20
+            && d.joinCode.matches('^[^ ]+$')));
     }
 
-    // 학급신문 방. 문서 ID가 곧 참여 코드다(새 방 8자리, 옛 6자리 방은
+    // 학급신문 방. 문서 ID는 내부 번호다(새 방 8자리, 옛 6자리 방은
     // 학생 입장만 가능하고 ownerUid가 없으면 교사 관리는 할 수 없다).
+    // 학생 입장은 아래 joinCodes 매핑의 참여번호로 한다.
     match /rooms/{code} {
       // 코드로 방을 찾는 용도. 익명/구글 로그인 완료 후에만 읽는다(위 한계 참고).
       allow get: if signedIn();
@@ -324,6 +334,41 @@ service cloud.firestore {
           && googleSignedIn()
           && isPublicOwner(pubId);
       }
+    }
+
+    // 학생 참여번호 매핑. 문서 ID는 'jc-' + 인코딩된 참여번호다.
+    // 학생은 참여번호를 알아야 단건 조회로 방을 찾을 수 있고, 목록으로는
+    // 전체 참여번호를 긁어갈 수 없다. 생성/수정/삭제는 방 주인(구글)만.
+    match /joinCodes/{jcId} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if googleSignedIn()
+        && request.resource.data.keys().hasOnly(
+            ['roomId', 'ownerUid', 'joinCode', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['roomId', 'ownerUid', 'joinCode'])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.roomId is string
+        && request.resource.data.roomId.matches('^[2-9]{8}$')
+        && request.resource.data.joinCode is string
+        && request.resource.data.joinCode.size() >= 4
+        && request.resource.data.joinCode.size() <= 20
+        && request.resource.data.joinCode.matches('^[^ ]+$')
+        && (!('updatedAt' in request.resource.data)
+          || request.resource.data.updatedAt is timestamp)
+        && isOwner(request.resource.data.roomId);
+      // 같은 번호를 다시 저장하는 경우(매핑 복구)만 주인에게 허용한다.
+      // 다른 방이 쓰는 번호는 여기서 거부되므로 중복이 생기지 않는다.
+      allow update: if googleSignedIn()
+        && resource.data.get('ownerUid', '') == request.auth.uid
+        && request.resource.data.keys().hasOnly(
+            ['roomId', 'ownerUid', 'joinCode', 'updatedAt'])
+        && request.resource.data.roomId == resource.data.get('roomId', '')
+        && request.resource.data.ownerUid == resource.data.get('ownerUid', '')
+        && request.resource.data.joinCode == resource.data.get('joinCode', '')
+        && (!('updatedAt' in request.resource.data)
+          || request.resource.data.updatedAt is timestamp);
+      allow delete: if googleSignedIn()
+        && resource.data.get('ownerUid', '') == request.auth.uid;
     }
 
     // 그 외 모든 컬렉션은 전면 차단

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
   onSnapshot, query, where, writeBatch, getCountFromServer, limit,
-  serverTimestamp, deleteField,
+  serverTimestamp, deleteField, runTransaction,
 } from 'firebase/firestore';
 import {
   db, initError, ensureAnonymousAuth, watchAuth, signInWithGoogle, signOutTeacher,
@@ -94,8 +94,80 @@ const settingsOf = (room) => ({
   editorNote: textOf(room?.editorNote).slice(0, 1000),
   acceptingArticles: room?.acceptingArticles !== false,
 });
-// 참여/보기 링크(?code=, ?view=)에서 코드를 읽는다.
-const paramCode = (v) => (/^(\d{6}|\d{8})$/.test(v || '') ? v : '');
+// 참여번호: 선생님이 직접 정한다(영어·한글·숫자·특수기호 혼합, 공백 없이 4~20자).
+// 방 문서 ID(내부 번호)와 분리해 joinCodes 매핑으로 조회하므로, 참여번호를
+// 바꿔도 방 문서·기사는 그대로고 매핑 교체만으로 옛 번호가 즉시 무효가 된다.
+const normalizeJoinCode = (v) => String(v ?? '').trim();
+const validJoinCode = (v) => {
+  const code = normalizeJoinCode(v);
+  const len = [...code].length;
+  return len >= 4 && len <= 20 && !/\s/.test(code);
+};
+const joinCodeOf = (room) => (validJoinCode(room?.joinCode)
+  ? normalizeJoinCode(room.joinCode) : '');
+// 매핑 문서 ID: 한글·특수기호(/ 등)가 문서 ID에 직접 들어가지 않게 인코딩하고,
+// Firestore 예약 패턴(__이름__)과 겹치지 않게 접두사를 붙인다.
+const joinCodeDocId = (code) => `jc-${encodeURIComponent(normalizeJoinCode(code))}`;
+// 참여 링크(?code=)에서 참여번호를 읽는다. 옛 숫자 코드 링크도 그대로 받는다.
+const paramCode = (v) => (validJoinCode(v) ? normalizeJoinCode(v) : '');
+
+// 참여번호 설정/변경: 중복 검사와 매핑 교체, 방 문서 joinCode 기록을
+// 한 트랜잭션으로 처리한다. 다른 방이 쓰는 번호면 'join-code-duplicate' 오류.
+async function setRoomJoinCode({ roomId, ownerUid, nextCode, prevCode }) {
+  const next = normalizeJoinCode(nextCode);
+  const prev = normalizeJoinCode(prevCode);
+  const nextRef = doc(db, 'joinCodes', joinCodeDocId(next));
+  const prevRef = prev && prev !== next ? doc(db, 'joinCodes', joinCodeDocId(prev)) : null;
+  await runTransaction(db, async (tx) => {
+    const nextSnap = await tx.get(nextRef);
+    if (nextSnap.exists() && nextSnap.data().roomId !== roomId) {
+      const err = new Error('join-code-duplicate');
+      err.code = 'join-code-duplicate';
+      throw err;
+    }
+    const prevSnap = prevRef ? await tx.get(prevRef) : null;
+    if (prevSnap?.exists() && prevSnap.data().roomId === roomId) tx.delete(prevRef);
+    tx.set(nextRef, {
+      roomId, ownerUid, joinCode: next, updatedAt: serverTimestamp(),
+    });
+    tx.update(doc(db, 'rooms', roomId), { joinCode: next, teacherProof: deleteField() });
+  });
+  return next;
+}
+
+// 학생 입장용 방 조회: 참여번호 매핑으로 방을 찾는다. 매핑이 없으면
+// (규칙 게시 전이거나 아직 참여번호를 설정하지 않은 옛 방) 숫자 코드로
+// 방 문서를 직접 찾는 옛 경로로 폴백하되, 참여번호가 설정된 방은
+// 옛 숫자 코드로 들어가지 못하게 막는다.
+async function lookupRoomByJoinCode(input) {
+  const code = normalizeJoinCode(input);
+  await ensureAnonymousAuth();
+  let mapping = null;
+  try {
+    const snap = await getDoc(doc(db, 'joinCodes', joinCodeDocId(code)));
+    if (snap.exists()) mapping = snap.data();
+  } catch (e) {
+    if (e?.code !== 'permission-denied') throw e;
+    // 새 규칙 게시 전에는 매핑 조회가 막힌다. 옛 경로로 계속 동작하게 둔다.
+  }
+  if (mapping?.roomId) {
+    const snap = await getDoc(doc(db, 'rooms', mapping.roomId));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    // 참여번호가 바뀐 뒤 남은 매핑이면 옛 번호로 들어가지 못하게 한다.
+    if (joinCodeOf(data) !== code) return null;
+    return { code: mapping.roomId, ...data };
+  }
+  if (/^\d{6}$|^\d{8}$/.test(code)) {
+    const snap = await getDoc(doc(db, 'rooms', code));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const current = joinCodeOf(data);
+    if (current && current !== code) return null;
+    return { code, ...data };
+  }
+  return null;
+}
 function urlParam(name) {
   try { return new URLSearchParams(window.location.search).get(name) || ''; }
   catch { return ''; }
@@ -319,7 +391,7 @@ const validIssueInput = (v) => /^[1-9]\d{0,2}$/.test(String(v ?? '').trim());
 // 학생 화면 오류는 원시 메시지 대신 조치 문구로 보여 준다.
 function studentError(e, sentence) {
   if (e?.code === 'permission-denied') {
-    return `${sentence} 참여 코드와 이름을 확인하고, 그래도 안 되면 선생님께 알려 주세요.`;
+    return `${sentence} 참여번호와 이름을 확인하고, 그래도 안 되면 선생님께 알려 주세요.`;
   }
   if (e?.code === 'unavailable' || /network|offline/i.test(e?.message || '')) {
     return '인터넷 연결이 불안정해요. 와이파이를 확인하고 다시 눌러 주세요.';
@@ -414,7 +486,7 @@ function GoogleButton({ busy, onClick }) {
 // 내 방 목록: 구글 uid(ownerUid)로 조회한다. 조회가 실패하면
 // 이 브라우저가 기억한 방으로 폴백한다.
 // 방 카드에서 발행 목록(현재 호 + 발행 완료 호)을 보고, 방 정보 수정과
-// 잘못 만든 방 삭제까지 할 수 있다. 참여 코드(문서 ID)는 바꾸지 않는다.
+// 잘못 만든 방 삭제까지 할 수 있다. 참여번호는 편집실 참여 안내에서 바꾼다.
 function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) {
   const [rooms, setRooms] = useState(null); // null=불러오는 중
   const [listError, setListError] = useState('');
@@ -546,6 +618,11 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
       for (const rec of publishedOf(r)) {
         if (isPubId(rec.pubId)) await deletePublicIssueDocs(rec.pubId);
       }
+      // 참여번호 매핑도 함께 지워 삭제한 방 번호를 다른 방이 쓸 수 있게 한다.
+      if (joinCodeOf(r)) {
+        try { await deleteDoc(doc(db, 'joinCodes', joinCodeDocId(joinCodeOf(r)))); }
+        catch { /* 규칙 게시 전이면 매핑이 없으므로 무시 */ }
+      }
       await deleteDoc(doc(db, 'rooms', r.code));
       setRooms((list) => list.filter((x) => x.code !== r.code));
       forgetTeacherRoom(r.code);
@@ -643,7 +720,7 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '' }) 
                   </label>
                 </div>
                 <p className="hint">
-                  참여 코드는 바뀌지 않아요. 코드는 편집실 참여 안내 메뉴에서 확인하세요.
+                  학생 참여번호는 편집실 참여 안내 메뉴에서 확인하고 바꿀 수 있어요.
                   호수는 발행 버튼으로 올리는 게 안전해요. 여기서 바꾸면 지금 호 기사도
                   새 호수로 함께 옮겨지고, 이미 발행한 호수로는 바꿀 수 없어요.
                 </p>
@@ -703,8 +780,8 @@ export default function App() {
   const joinParamCode = paramCode(urlParam('code'));
   const [view, setView] = useState(hasViewParam ? 'public' : 'home');
   const [room, setRoom] = useState(null); // {code, name, issue, date, size, students, status}
-  // 학생 이름·방 코드는 저장소에서 복원하지 않는다. 방문할 때마다
-  // 참여 코드를 입력하고 이름을 골라야 기사 쓰기로 들어간다.
+  // 학생 이름·방 정보는 저장소에서 복원하지 않는다. 방문할 때마다
+  // 참여번호와 이름을 입력해 명단과 일치해야 기사 쓰기로 들어간다.
   const [studentName, setStudentName] = useState('');
   const [authUser, setAuthUser] = useState(null);
   const [toast, setToast] = useState('');
@@ -738,8 +815,8 @@ export default function App() {
   };
 
   // 옛 버전이 저장한 방 코드·학생 이름은 지운다. 새로고침/재방문 시
-  // 코드 입력 없이 기사 쓰기·지면 보기로 들어가지 않게 하기 위해서다.
-  // 초안(cn-draft-*)은 그대로 두어 코드·이름을 다시 넣으면 이어 쓸 수 있다.
+  // 참여번호 입력 없이 기사 쓰기·지면 보기로 들어가지 않게 하기 위해서다.
+  // 초안(cn-draft-*)은 그대로 두어 참여번호·이름을 다시 넣으면 이어 쓸 수 있다.
   useEffect(() => {
     session.set('code', '');
     session.set('student', '');
@@ -900,13 +977,12 @@ export default function App() {
 /* ---------------- 시작 화면 ---------------- */
 function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, onOpenTeacher }) {
   const [form, setForm] = useState({
-    name: '우리반 신문', issue: '1', date: todaySeoul(), size: 'A3',
+    name: '우리반 신문', issue: '1', date: todaySeoul(), size: 'A3', joinCode: '',
   });
-  // 참여 코드는 항상 빈칸으로 시작한다. 단, 참여 링크(?code=)로 열었을 때만
-  // 그 코드를 채우고 바로 방을 찾는다. 새로고침해도 방·이름은 복원되지
-  // 않으므로 코드를 다시 입력해야 한다(초안은 코드·이름 입력 후 복원).
+  // 참여번호는 항상 빈칸으로 시작한다. 단, 참여 링크(?code=)로 열었을 때만
+  // 입력칸에 채워 두고, 이름까지 입력해야 입장한다. 새로고침해도 방·이름은
+  // 복원되지 않으므로 다시 입력해야 한다(초안은 입장 후 복원).
   const [joinCode, setJoinCode] = useState(initialCode || '');
-  const [joinRoom, setJoinRoom] = useState(null);
   const [joinName, setJoinName] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
@@ -945,8 +1021,24 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
       showToast('날짜를 골라 주세요.');
       return;
     }
+    if (!validJoinCode(form.joinCode)) {
+      showToast('학생 참여번호를 공백 없이 4~20자로 입력해 주세요. 영어·한글·숫자·특수기호를 섞을 수 있어요.');
+      return;
+    }
     setBusy(true);
     try {
+      // 참여번호 중복이면 방을 만들기 전에 알려 준다. 규칙 게시 전에는
+      // 매핑 조회가 막혀 있어 확인을 건너뛰고, 방을 만든 뒤 설정 단계에서
+      // 다시 안내한다.
+      try {
+        const dup = await getDoc(doc(db, 'joinCodes', joinCodeDocId(form.joinCode)));
+        if (dup.exists()) {
+          showToast('그 참여번호는 이미 다른 기자실이 쓰고 있어요. 다른 번호로 정해 주세요.');
+          return;
+        }
+      } catch (e) {
+        if (e?.code !== 'permission-denied') throw e;
+      }
       for (let attempt = 0; attempt < 5; attempt++) {
         const code = makeRoomCode(8);
         const roomRef = doc(db, 'rooms', code);
@@ -957,8 +1049,20 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
           ownerUid: authUser.uid,
         };
         await setDoc(roomRef, data);
-        showToast('방을 만들었어요. 참여 코드는 편집실 참여 안내 메뉴에서 확인하세요.');
-        onRoomReady(code, data);
+        // 참여번호 매핑 등록. 실패해도 방은 만들어진 상태로 편집실에 들어가고,
+        // 참여 안내 메뉴에서 다시 설정할 수 있게 안내한다.
+        try {
+          await setRoomJoinCode({
+            roomId: code, ownerUid: authUser.uid, nextCode: form.joinCode, prevCode: '',
+          });
+          showToast('기자실을 만들었어요. 학생들에게 참여번호를 알려 주세요.');
+          onRoomReady(code, { ...data, joinCode: normalizeJoinCode(form.joinCode) });
+        } catch (e) {
+          showToast(e?.code === 'join-code-duplicate'
+            ? '기자실은 만들었지만 그 참여번호는 이미 쓰이고 있어요. 참여 안내 메뉴에서 다른 번호로 설정해 주세요.'
+            : '기자실은 만들었어요. 참여번호 설정은 새 규칙을 게시한 뒤 참여 안내 메뉴에서 해 주세요.');
+          onRoomReady(code, data);
+        }
         return;
       }
       showToast('방 코드 생성에 실패했어요. 다시 시도해 주세요.');
@@ -969,32 +1073,41 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
     } finally { setBusy(false); }
   };
 
-  const lookupRoom = async (codeArg) => {
-    const code = String(codeArg ?? joinCode).trim();
-    if (![6, 8].includes(code.length)) { showToast('참여 코드를 입력해 주세요. (새 방 8자리, 옛 방 6자리)'); return; }
+  // 학생 입장: 참여번호로 방을 찾고, 입력한 이름이 선생님 명단과
+  // 일치할 때만 입장한다. 명단 목록이나 방 목록은 학생에게 보여 주지 않는다.
+  const enterStudent = async () => {
+    const code = normalizeJoinCode(joinCode);
+    const name = joinName.trim().replace(/\s+/g, ' ');
+    if (!validJoinCode(code)) {
+      showToast('참여번호를 입력해 주세요. 선생님이 알려 준 번호를 그대로 넣어 주세요.');
+      return;
+    }
+    if (!name) { showToast('내 이름을 입력해 주세요.'); return; }
     setBusy(true);
     try {
-      await ensureAnonymousAuth();
-      const snap = await getDoc(doc(db, 'rooms', code));
-      if (!snap.exists()) { showToast('그 코드의 방이 없어요. 코드를 다시 확인해 주세요.'); setJoinRoom(null); return; }
-      const data = snap.data();
-      if (data.status === 'closed') {
-        showToast('이 방은 닫혔어요. 선생님께 새 참여 코드를 받아 주세요.');
-        setJoinRoom(null); return;
+      const found = await lookupRoomByJoinCode(code);
+      if (!found) {
+        showToast('그 참여번호의 기자실이 없어요. 참여번호를 다시 확인해 주세요.');
+        return;
       }
-      setJoinRoom({ code, ...data });
-    } catch (e) { showToast(studentError(e, '방을 찾을 수 없었어요.')); }
+      if (found.status === 'closed') {
+        showToast('이 기자실은 닫혔어요. 선생님께 새 참여번호를 받아 주세요.');
+        return;
+      }
+      const roster = studentsOf(found);
+      if (roster.length === 0) {
+        showToast('선생님이 아직 학생 명단을 넣지 않았어요. 선생님께 알려 주세요.');
+        return;
+      }
+      const matched = roster.find((n) => n.replace(/\s+/g, ' ') === name);
+      if (!matched) {
+        showToast('명단에 없는 이름이에요. 이름을 다시 확인해 주세요.');
+        return;
+      }
+      onStudentReady(found.code, found, matched);
+    } catch (e) { showToast(studentError(e, '입장할 수 없었어요.')); }
     finally { setBusy(false); }
   };
-
-  // 참여 링크(?code=)로 열면 코드 입력 없이 바로 방을 찾는다.
-  const autoLookupRef = useRef(false);
-  useEffect(() => {
-    if (initialCode && !autoLookupRef.current) {
-      autoLookupRef.current = true;
-      lookupRoom(initialCode);
-    }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <>
@@ -1035,8 +1148,17 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
                 </select>
               </label>
             </div>
-            <button className="primary" disabled={busy} onClick={createRoom}>방 만들기</button>
-            <p className="hint">방을 만들면 8자리 참여 코드가 생겨요. 학생들에게 코드를 알려 주세요.</p>
+            <label>학생 참여번호
+              <input value={form.joinCode} maxLength={20} autoComplete="off"
+                placeholder="예: 우리반-신문!2026"
+                onChange={(e) => setForm({ ...form, joinCode: e.target.value.replace(/\s/g, '').slice(0, 20) })} />
+            </label>
+            <button className="primary" disabled={busy} onClick={createRoom}>기자실 만들기</button>
+            <p className="hint">
+              학생은 이 참여번호와 자기 이름을 입력해 명단과 일치하면 입장해요.
+              영어·한글·숫자·특수기호를 섞어 공백 없이 4~20자로 정하고,
+              쉽게 맞힐 수 없는 번호로 해 주세요. 나중에 참여 안내 메뉴에서 바꿀 수 있어요.
+            </p>
           </>
         )}
       </section>
@@ -1044,40 +1166,25 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
       <section className="card role-student">
         <p className="role-tag">학생 기자용</p>
         <h2>기자로 참여하기</h2>
-        <label htmlFor="student-join-code" className="code-field-label">참여 코드 (8자리 숫자)</label>
-        <div className="row">
-          <input id="student-join-code" value={joinCode}
-            onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
-            placeholder="8자리 참여 코드 숫자 (옛 방 6자리)" aria-label="참여 코드 8자리 숫자"
-            inputMode="numeric" autoComplete="off" className="code-input" />
-          <button disabled={busy} onClick={() => lookupRoom()}>방 찾기</button>
-        </div>
-        {joinRoom && (
-          <>
-            <p className="hint"><strong>{joinRoom.name} 제{joinRoom.issue}호</strong> 방을 찾았어요. 내 이름을 골라 주세요.</p>
-            {!joinRoom.ownerUid && (
-              <p className="hint">옛 방식 방이에요. 기사는 낼 수 있지만 선생님 승인이 안 될 수 있으니 선생님께 알려 주세요.</p>
-            )}
-            {joinRoom.acceptingArticles === false && (
-              <p className="hint"><strong>지금은 기사 접수가 마감됐어요.</strong> 선생님이 다시 열어 주실 때까지 기다려 주세요.</p>
-            )}
-            {studentsOf(joinRoom).length > 0 ? (
-              <div className="name-grid">
-                {studentsOf(joinRoom).map((n) => (
-                  <button key={n} className={joinName === n ? 'chip on' : 'chip'} onClick={() => setJoinName(n)}>{n}</button>
-                ))}
-              </div>
-            ) : (
-              <label>이름 (선생님이 명단을 아직 안 넣었어요)
-                <input value={joinName} maxLength={20} onChange={(e) => setJoinName(e.target.value)} placeholder="내 이름" />
-              </label>
-            )}
-            <button className="primary" disabled={!joinName.trim()}
-              onClick={() => onStudentReady(joinRoom.code, joinRoom, joinName.trim())}>
-              기자로 입장하기
-            </button>
-          </>
+        <label htmlFor="student-join-code">참여번호</label>
+        <input id="student-join-code" value={joinCode}
+          onChange={(e) => setJoinCode(e.target.value.replace(/\s/g, '').slice(0, 20))}
+          onKeyDown={(e) => e.key === 'Enter' && enterStudent()}
+          placeholder="선생님이 알려 준 참여번호" aria-label="참여번호"
+          autoComplete="off" className="code-input join-code-input" />
+        {initialCode && (
+          <p className="hint">참여번호가 채워졌어요. 이름만 입력하면 돼요.</p>
         )}
+        <label htmlFor="student-join-name">내 이름</label>
+        <input id="student-join-name" value={joinName} maxLength={20}
+          onChange={(e) => setJoinName(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && enterStudent()}
+          placeholder="명단에 있는 내 이름" aria-label="내 이름"
+          autoComplete="off" />
+        <button className="primary big" disabled={busy} onClick={enterStudent}>
+          {busy ? '확인 중…' : '기자로 입장하기'}
+        </button>
+        <p className="hint">참여번호와 이름이 선생님 명단과 맞으면 기사 쓰기로 들어가요.</p>
       </section>
     </main>
     </>
@@ -1227,10 +1334,10 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
       const submitUid = await ensureAnonymousAuth();
       // 제출 직전에 방을 다시 읽어, 발행으로 호수가 바뀌었으면 새 호수로 제출한다.
       const snap = await getDoc(doc(db, 'rooms', room.code));
-      if (!snap.exists()) throw new Error('방을 찾을 수 없어요. 선생님께 참여 코드를 다시 확인해 주세요.');
+      if (!snap.exists()) throw new Error('방을 찾을 수 없어요. 선생님께 참여번호를 다시 확인해 주세요.');
       const fresh = snap.data();
       if (fresh.status === 'closed') {
-        throw new Error('이 방은 닫혔어요. 선생님께 새 참여 코드를 받아 주세요.');
+        throw new Error('이 방은 닫혔어요. 선생님께 새 참여번호를 받아 주세요.');
       }
       if (fresh.acceptingArticles === false) {
         onRoomChange?.(fresh);
@@ -1834,17 +1941,19 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     return () => { alive = false; };
   }, [loggedIn, archive, includeCurrent, room?.code, currentIssue, publishedEmpty, publishedKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 참여 안내 QR은 학생 참여 링크(?code=)로 만든다. 훅 순서 위반을 피하려고
-  // loggedIn 조건부 반환보다 위에 두고, qrcode는 동적 import로 나눈다.
+  // 참여 안내 QR은 학생 참여 링크(?code=참여번호)로 만든다. 참여번호가
+  // 아직 없으면 QR을 만들지 않는다. 훅 순서 위반을 피하려고 loggedIn
+  // 조건부 반환보다 위에 두고, qrcode는 동적 import로 나눈다.
+  const currentJoinCode = joinCodeOf(room);
   useEffect(() => {
-    if (!loggedIn || tab !== 'invite' || !room?.code) return;
+    if (!loggedIn || tab !== 'invite' || !currentJoinCode) { setQrUrl(''); return; }
     let alive = true;
     import('qrcode')
-      .then((m) => m.default.toDataURL(roomLink('code', room.code), { width: 480, margin: 2 }))
+      .then((m) => m.default.toDataURL(roomLink('code', currentJoinCode), { width: 480, margin: 2 }))
       .then((url) => { if (alive) setQrUrl(url); })
       .catch(() => { if (alive) setQrUrl(''); });
     return () => { alive = false; };
-  }, [loggedIn, tab, room?.code]);
+  }, [loggedIn, tab, currentJoinCode]);
 
   const googleLogin = async () => {
     setBusy(true);
@@ -1866,7 +1975,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const enterByCode = async () => {
     const c = codeEntry.trim();
     if (![6, 8].includes(c.length)) {
-      showToast('방 코드를 입력해 주세요. (새 방 8자리, 옛 방 6자리)');
+      showToast('옛 방 번호(숫자 6자리 또는 8자리)를 입력해 주세요.');
       return;
     }
     setBusy(true);
@@ -1906,10 +2015,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             </div>
             <MyRooms authUser={authUser} showToast={showToast} onEnter={onLogin} onDeleted={onRoomDeleted} />
             <div className="code-entry">
-              <label htmlFor="teacher-code-entry" className="code-field-label">방 코드로 입장 (8자리 숫자)</label>
+              <label htmlFor="teacher-code-entry" className="code-field-label">옛 방 번호로 입장 (목록이 안 열릴 때만)</label>
               <div className="row">
                 <input id="teacher-code-entry" value={codeEntry} inputMode="numeric" autoComplete="off" className="code-input"
-                  placeholder="8자리 참여 코드 숫자 (옛 방 6자리)" aria-label="방 코드 8자리 숫자"
+                  placeholder="옛 방 번호 숫자" aria-label="옛 방 번호 숫자"
                   onChange={(e) => setCodeEntry(e.target.value.replace(/\D/g, '').slice(0, 8))}
                   onKeyDown={(e) => e.key === 'Enter' && enterByCode()} />
                 <button type="button" disabled={busy} onClick={enterByCode}>입장</button>
@@ -2420,7 +2529,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     finally { setBusy(false); }
   };
   const copyText = (text, label) => copyTextUtil(text, label, showToast);
-  const copyLink = (kind, label) => copyText(roomLink(kind, room.code), `${label} 링크`);
+  const copyLink = (kind, label) => copyText(roomLink(kind, currentJoinCode), `${label} 링크`);
   // 지난 신문 보기 (선생님 로그인 후에만)
   if (archive) {
     const archiveRecord = archive !== 'all'
@@ -2545,7 +2654,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             {' '}(자세히 보기는 명단 메뉴)
           </p>
         )}
-        {visibleArticles.length === 0 && <p className="hint">{isPastEdit ? `제${visibleIssue}호에 기사가 없어요.` : <>제{currentIssue}호에 아직 제출된 기사가 없어요. 참여 안내 메뉴에서 코드를 확인해 학생들에게 알려 주세요.</>}</p>}
+        {visibleArticles.length === 0 && <p className="hint">{isPastEdit ? `제${visibleIssue}호에 기사가 없어요.` : <>제{currentIssue}호에 아직 제출된 기사가 없어요. 참여 안내 메뉴에서 참여번호를 확인해 학생들에게 알려 주세요.</>}</p>}
         {visibleArticles.length > 0 && listedArticles.length === 0 && (
           <p className="hint">{statusFilter === 'all'
             ? "반려한 기사만 있어요. 위에서 '반려'를 눌러 확인하세요."
@@ -2847,7 +2956,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         </section><section className="card side-card room-info">
           <h3>방 정보</h3>
           <p>{room.name} 제{room.issue}호 · {room.date} · {sizeOf(room.size)}</p>
-          <p className="hint">참여 코드는 참여 안내 메뉴에서 확인하세요.</p>
+          <p className="hint">학생 참여번호는 참여 안내 메뉴에서 확인하고 바꿀 수 있어요.</p>
           <button disabled={busy} onClick={googleLogout}>구글 계정 로그아웃</button>
         </section></main>
       )}
@@ -2953,20 +3062,33 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       {tab === 'invite' && (
         <main className="card invite-card">
           <h2>참여 안내</h2>
-          {qrUrl
-            ? <img className="invite-qr" src={qrUrl} alt="학생 참여 QR 코드" />
-            : <p className="hint">QR 코드를 만드는 중이에요…</p>}
-          <p className="invite-code-line">
-            QR을 찍거나 참여 코드 <strong className="big-code">{room.code}</strong>를 넣으면 돼요.
-          </p>
-          <h3>학생 참여 링크</h3>
-          <p className="link-box">{roomLink('code', room.code)}</p>
-          <button className="primary" onClick={() => copyLink('code', '학생 참여')}>참여 링크 복사</button>
+          {currentJoinCode ? (
+            <>
+              {qrUrl
+                ? <img className="invite-qr" src={qrUrl} alt="학생 참여 QR 코드" />
+                : <p className="hint">QR 코드를 만드는 중이에요…</p>}
+              <p className="invite-code-line">
+                QR을 찍거나 참여번호 <strong className="big-code">{currentJoinCode}</strong>와
+                자기 이름을 넣으면 돼요.
+              </p>
+              <h3>학생 참여 링크</h3>
+              <p className="link-box">{roomLink('code', currentJoinCode)}</p>
+              <button className="primary" onClick={() => copyLink('code', '학생 참여')}>참여 링크 복사</button>
+            </>
+          ) : (
+            <p className="hint">
+              아직 학생 참여번호가 없어요. 아래에서 참여번호를 설정하면
+              학생이 그 번호와 자기 이름으로 입장할 수 있어요.
+            </p>
+          )}
+          <JoinCodeSettings key={`${room.code}-${currentJoinCode}`}
+            room={room} authUser={authUser} busy={busy} setBusy={setBusy}
+            showToast={showToast} onRoomChange={onRoomChange} />
           <h3>학부모용 발행신문 링크</h3>
           <p className="hint">
-            발행한 호만 코드 입력 없이 읽기 전용으로 열려요. 만드는 중인 호와 학생 참여 코드는 노출되지 않아요.
-            예전에 보낸 구형 링크(?view=코드)는 더 이상 열리지 않으니 새 링크로 다시 보내 주세요.
-            (이미 보낸 구형 링크의 참여 코드는 학생 입장에 계속 쓰이므로, 코드 노출이 걱정될 때만 새 방을 만들어 이용해 주세요.)
+            발행한 호만 참여번호 입력 없이 읽기 전용으로 열려요. 만드는 중인 호와 학생 참여번호는 노출되지 않아요.
+            예전에 보낸 구형 링크(?view=옛 코드)는 더 이상 열리지 않으니 새 링크로 다시 보내 주세요.
+            참여번호를 바꾸면 옛 참여번호와 옛 참여 링크는 바로 못 쓰게 돼요.
           </p>
           {publishedIssues.length === 0
             ? <p className="hint">아직 발행한 신문이 없어요. 첫 호를 발행하면 학부모용 링크가 생겨요.</p>
@@ -3033,6 +3155,58 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   );
 }
 
+
+/* ---------------- 참여번호 설정 (선생님) ---------------- */
+// 참여번호는 이 참여 안내 메뉴에서만 보인다. 바꾸면 옛 번호는 즉시 무효다.
+function JoinCodeSettings({ room, authUser, busy, setBusy, showToast, onRoomChange }) {
+  const current = joinCodeOf(room);
+  const [input, setInput] = useState(current);
+  const save = async () => {
+    const next = normalizeJoinCode(input);
+    if (!validJoinCode(next)) {
+      showToast('참여번호를 공백 없이 4~20자로 입력해 주세요. 영어·한글·숫자·특수기호를 섞을 수 있어요.');
+      return;
+    }
+    if (next === current) { showToast('지금 쓰는 참여번호와 같아요.'); return; }
+    if (current && !confirm(
+      `참여번호를 바꾸면 옛 참여번호와 옛 참여 링크는 바로 못 쓰게 돼요. 새 번호로 바꿀까요?`)) return;
+    setBusy(true);
+    try {
+      await setRoomJoinCode({
+        roomId: room.code, ownerUid: authUser.uid, nextCode: next, prevCode: current,
+      });
+      onRoomChange({ joinCode: next });
+      showToast(current
+        ? '참여번호를 바꿨어요. 옛 번호는 이제 못 써요. 학생들에게 새 번호를 알려 주세요.'
+        : '참여번호를 설정했어요. 학생들에게 알려 주세요.');
+    } catch (e) {
+      showToast(e?.code === 'join-code-duplicate'
+        ? '그 참여번호는 이미 다른 기자실이 쓰고 있어요. 다른 번호로 정해 주세요.'
+        : e?.code === 'permission-denied'
+          ? '참여번호 설정이 거부됐어요. 새 Firestore 규칙을 게시한 뒤 다시 해 주세요.'
+          : `참여번호 설정 실패: ${e.message}`);
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="join-code-settings">
+      <h3>{current ? '참여번호 바꾸기' : '참여번호 설정하기'}</h3>
+      <div className="row wrap">
+        <input value={input} maxLength={20} autoComplete="off"
+          aria-label="학생 참여번호" placeholder="예: 우리반-신문!2026"
+          onChange={(e) => setInput(e.target.value.replace(/\s/g, '').slice(0, 20))}
+          onKeyDown={(e) => e.key === 'Enter' && save()} />
+        <button type="button" className="primary" disabled={busy} onClick={save}>
+          {current ? '참여번호 바꾸기' : '참여번호 설정'}
+        </button>
+      </div>
+      <p className="hint">
+        영어·한글·숫자·특수기호를 섞어 공백 없이 4~20자로 정하세요.
+        다른 기자실과 겹치는 번호는 쓸 수 없고, 쉽게 맞힐 수 있는 번호는 피해 주세요.
+        {current ? ' 바꾸면 옛 참여번호는 바로 무효가 돼요.' : ''}
+      </p>
+    </div>
+  );
+}
 
 /* ---------------- 지면 미리보기 · 인쇄 ---------------- */
 function Preview({ room, authUser, showToast, onRoomChange, initialIncludePending = false }) {

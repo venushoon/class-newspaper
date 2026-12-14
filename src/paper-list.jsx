@@ -175,7 +175,7 @@ export default function PaperList({
           ? `제${visibleIssue}호(지난호) 편집 중에는 발행할 수 없어요. 기사 탭에서 제${currentIssue}호로 돌아간 뒤 발행해 주세요.`
           : currentApproved === 0
             ? '승인된 기사가 있어야 발행할 수 있어요. 기사 탭에서 승인 도장을 먼저 찍어 주세요.'
-            : `승인 기사 ${currentApproved}건이 제${currentIssue}호로 발행돼요. 참여 코드와 명단은 그대로 두고 다음 호가 시작돼요.`}
+            : `승인 기사 ${currentApproved}건이 제${currentIssue}호로 발행돼요. 참여번호와 명단은 그대로 두고 다음 호가 시작돼요.`}
       </p>
       {lastPublished && (
         <PublishedLinkBox room={room} record={lastPublished}
