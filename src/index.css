@@ -1822,3 +1822,64 @@ main:not(.card) > .hint { color: rgba(255, 253, 240, .85); }
     .preview-tools .preview-close { margin-left: 0; }
   }
 }
+
+/* ============================================================
+   필터 칩 선택 대비 + 기사 쓰기 단계 진행 (2026-12-14)
+   ============================================================ */
+/* 선택된 필터 칩은 배경색과 같은 글자색이 되지 않게 흰 글자 고정.
+   (비선택용 .pending/.approved/.rejected 글자색 규칙이 뒤에 있어
+   같은 특이도로 이기던 문제) */
+.count-chip.pending.on,
+.count-chip.approved.on,
+.count-chip.rejected.on { color: #fffdf0; }
+
+/* 우측 상단 학생 이름 칩 */
+.student-chip { background: #fff; border: 2px solid var(--student-ink, var(--ink)); }
+
+/* 단계 표시: 눌러서 바로 이동, 현재 단계 강조 */
+.steps li { padding: 0; border: none; background: transparent; }
+.steps li::before { content: none; }
+.step-btn {
+  display: inline-flex; align-items: center; gap: 7px;
+  min-height: var(--btn-h); padding: 5px 16px 5px 6px;
+  background: #fff; border: 2px solid var(--student-ink); border-radius: 999px;
+  box-shadow: none; font-weight: 700; font-size: 15px; color: var(--student-ink);
+}
+.step-btn:hover:not(:disabled) { transform: none; box-shadow: 2px 2px 0 var(--student-ink); }
+.step-btn-num {
+  display: grid; place-items: center; width: 26px; height: 26px; flex: 0 0 auto;
+  background: var(--pen-blue); color: #fff; border-radius: 50%;
+  font-family: var(--display); font-size: 16px;
+}
+.step-btn.done { background: #e8f3e4; }
+.step-btn.done .step-btn-num { background: var(--board); }
+.step-btn.on {
+  background: var(--pencil); color: var(--ink); border-color: var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+}
+.step-btn.on .step-btn-num { background: var(--stamp); color: #fff; }
+
+/* 이전/다음: 같은 높이로 나란히, 다음은 주요 버튼 */
+.step-nav {
+  display: flex; gap: var(--btn-gap); justify-content: space-between;
+  margin-top: 4px;
+}
+.step-nav button { flex: 1 1 0; min-height: var(--btn-h-tool); font-size: 18px; font-weight: 700; }
+.step-nav button:disabled { opacity: .45; }
+
+/* 제출 전 확인 목록 */
+.submit-check { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.submit-check li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  background: #fff; border: 2px solid #d5e0d2; border-radius: 8px;
+  padding: 10px 14px; font-size: 16.5px; overflow-wrap: anywhere;
+}
+.submit-check li.ok::before { content: "✓"; color: var(--board); font-weight: 900; }
+.submit-check li.missing { border-color: var(--stamp); color: var(--stamp); font-weight: 700; }
+.submit-check li.missing::before { content: "!"; font-weight: 900; }
+.submit-check li button { margin-left: auto; min-height: var(--btn-h); }
+
+@media (max-width: 640px) {
+  .step-btn { font-size: 13.5px; padding-right: 12px; }
+  .student-chip { order: 3; }
+}

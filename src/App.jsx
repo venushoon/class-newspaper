@@ -847,6 +847,9 @@ export default function App() {
         </nav>
         )}
         {room && <span className="room-chip">{room.name} 제{room.issue}호</span>}
+        {['write', 'my', 'guide'].includes(view) && studentName && (
+          <span className="room-chip student-chip">{studentName} 기자</span>
+        )}
         {isTeacherAccount && (
           <span className="room-chip teacher-chip">
             {authUser.displayName || authUser.email} 선생님
@@ -1166,6 +1169,18 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
   const [useQuote, setUseQuote] = useState(draft.useQuote === true); // 기본 해제
   const [busy, setBusy] = useState(false);
   const [resubmitId, setResubmitId] = useState(draft.resubmitId || null); // 반려 기사 수정 중이면 그 기사 id
+  // 단계 진행: 한 단계씩만 보여 준다. 반려 기사 수정은 본문이 채워진
+  // 3단계(제목과 본문)부터 열고, 초안 복원 때는 쓰던 단계를 잇는다.
+  const [step, setStep] = useState(() => {
+    const saved = Number(draft.step);
+    if (saved >= 1 && saved <= 5) return saved;
+    return draft.resubmitId ? 3 : 1;
+  });
+  const formTopRef = useRef(null);
+  const goStep = (n) => {
+    setStep(Math.min(5, Math.max(1, n)));
+    formTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
   const [issueNotice, setIssueNotice] = useState('');
   // 내가 쓴 기사: 제출할 때 익명 uid를 기사에 저장하고, 같은 uid 기사만
   // 조회한다(규칙이 본인 기사 읽기를 허용). 다른 기기·브라우저에서는
@@ -1216,14 +1231,14 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
   }, [room.issue]);
   useEffect(() => {
     const t = setTimeout(() => {
-      const data = { type, six, title, subtitle, body, photo, photoCaption, quote, useQuote, resubmitId };
+      const data = { type, six, title, subtitle, body, photo, photoCaption, quote, useQuote, resubmitId, step };
       try { sessionStorage.setItem(draftKey, JSON.stringify(data)); }
       catch {
         try { sessionStorage.setItem(draftKey, JSON.stringify({ ...data, photo: '' })); } catch {}
       }
     }, 500);
     return () => clearTimeout(t);
-  }, [draftKey, type, six, title, subtitle, body, photo, photoCaption, quote, useQuote, resubmitId]);
+  }, [draftKey, type, six, title, subtitle, body, photo, photoCaption, quote, useQuote, resubmitId, step]);
   const chars = body.replace(/\s/g, '').length;
   const gauge = Math.min(100, (chars / 400) * 100);
 
@@ -1231,7 +1246,7 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
     if (!confirm('수정을 그만둘까요? 지금 고치던 글은 지워지고, 반려된 기사는 그대로 남아요.')) return;
     setResubmitId(null);
     setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption('');
-    setQuote(''); setUseQuote(false); setSix({});
+    setQuote(''); setUseQuote(false); setSix({}); setStep(1);
   };
 
   // 반려 기사 수정: 내용을 작성 화면에 채우고 기사 쓰기 탭으로 옮긴다.
@@ -1249,6 +1264,7 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
     setPhotoCaption(textOf(a.photoCaption).slice(0, 60));
     setQuote(textOf(a.quote));
     setUseQuote(a.useQuote === true);
+    setStep(3);
     onTabChange('write');
     window.scrollTo({ top: 0, behavior: 'smooth' });
     showToast('반려된 기사를 불러왔어요. 고쳐서 다시 제출해 주세요.');
@@ -1261,6 +1277,7 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
     let draft = parts.join(' ');
     if (!/[.!?]$/.test(draft)) draft += '.';
     setBody((b) => (b.trim() ? `${b.trim()}\n\n${draft}` : draft));
+    goStep(3);
     showToast('본문 초안을 만들었어요. 이제 내 말로 다듬어 보세요.');
   };
 
@@ -1282,7 +1299,8 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
 
   const submit = async () => {
     if (!title.trim() || chars < 50) {
-      showToast('표제와 본문 50자 이상을 써 주세요.');
+      goStep(3);
+      showToast(!title.trim() ? '표제를 먼저 써 주세요.' : '본문을 50자 이상 써 주세요.');
       return;
     }
     setBusy(true);
@@ -1334,7 +1352,7 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
         try { sessionStorage.removeItem(draftKey); } catch {}
         setResubmitId(null);
         setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption('');
-        setQuote(''); setUseQuote(false); setSix({});
+        setQuote(''); setUseQuote(false); setSix({}); setStep(1);
         onSubmitted('고친 기사를 다시 제출했어요. 선생님이 다시 검토해요.');
         return;
       }
@@ -1377,7 +1395,7 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
       }
       try { sessionStorage.removeItem(draftKey); } catch {}
       setTitle(''); setSubtitle(''); setBody(''); setPhoto(''); setPhotoCaption('');
-      setQuote(''); setUseQuote(false); setSix({});
+      setQuote(''); setUseQuote(false); setSix({}); setStep(1);
       onSubmitted(submittedWithoutUid
         ? '기사를 제출했어요. 다만 선생님이 규칙을 게시하기 전이라 이 기사는 "내가 쓴 기사"에 보이지 않아요.'
         : '');
@@ -1391,9 +1409,9 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
   return (
     <main className="write-layout">
       <div className="write-head">
-        <h2>{tab === 'my' ? `${studentName} 기자가 쓴 기사`
-          : tab === 'guide' ? '기사 작성 요령'
-            : `${studentName} 기자의 기사 쓰기`}</h2>
+        {tab !== 'write' && (
+          <h2>{tab === 'my' ? `${studentName} 기자가 쓴 기사` : '기사 작성 요령'}</h2>
+        )}
         {tab === 'guide' && (
           <p className="guide-lead">
             좋은 기사는 어렵지 않아요. 아래 요령을 보고, 예시 기사를 읽은 뒤
@@ -1415,17 +1433,23 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
         )}
         {tab === 'write' && (
         <ol className="steps">
-          <li>종류 고르기</li>
-          <li>육하원칙</li>
-          <li>제목과 본문</li>
-          <li>사진</li>
-          <li>제출</li>
+          {['종류 고르기', '육하원칙', '제목과 본문', '사진', '제출'].map((label, i) => (
+            <li key={label}>
+              <button type="button"
+                className={`step-btn${step === i + 1 ? ' on' : ''}${step > i + 1 ? ' done' : ''}`}
+                aria-current={step === i + 1 ? 'step' : undefined}
+                onClick={() => goStep(i + 1)}>
+                <span className="step-btn-num">{i + 1}</span>{label}
+              </button>
+            </li>
+          ))}
         </ol>
         )}
       </div>
       {tab === 'write' && (
       <div className="write-columns">
-      <div className="write-form">
+      <div className="write-form" ref={formTopRef}>
+      {step === 1 && (
       <section className="card step-card">
         <h3><span className="step-num">1</span> 기사 종류 고르기</h3>
         <div className="row wrap type-row">
@@ -1433,6 +1457,11 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
             <button key={t} className={type === t ? 'chip on' : 'chip'} onClick={() => setType(t)}>{t}</button>
           ))}
         </div>
+        <p className="hint">어떤 기사를 쓸지 골라 보세요. 다음 단계에서 육하원칙 카드를 채워요.</p>
+      </section>
+      )}
+      {step === 2 && (
+      <section className="card step-card">
         <h3><span className="step-num">2</span> 육하원칙 카드 채우기</h3>
         <div className="six-grid">
           {SIX_W.map(([key, label, ph]) => (
@@ -1443,8 +1472,10 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
           ))}
         </div>
         <button onClick={assembleDraft}>카드로 본문 초안 만들기</button>
+        <p className="hint">초안을 만들면 제목과 본문 단계로 넘어가요. 카드를 건너뛰고 바로 써도 돼요.</p>
       </section>
-
+      )}
+      {step === 3 && (
       <section className="card step-card">
         <h3><span className="step-num">3</span> 제목과 본문 쓰기</h3>
         <label>표제 (제목)<input value={title} onChange={(e) => setTitle(e.target.value)}
@@ -1473,6 +1504,10 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
         </label>
         <div className="gauge" role="progressbar" aria-label="본문 글자수" aria-valuemin={0} aria-valuemax={400} aria-valuenow={Math.min(chars, 400)}><div style={{ width: `${gauge}%` }} /></div>
         <p className="hint">{chars}자 {chars < 200 ? '· 조금 더 써 보세요' : chars <= 400 ? '· 딱 좋아요!' : '· 길어요. 줄여도 좋아요'}{body.length > 4500 ? ` · 본문은 5000자까지 쓸 수 있어요 (${body.length}/5000)` : ''}</p>
+      </section>
+      )}
+      {step === 4 && (
+      <section className="card step-card">
         <h3><span className="step-num">4</span> 사진 넣기 <span className="step-optional">안 넣어도 돼요</span></h3>
         <label>사진 올리기
           <input type="file" accept="image/*" onChange={onPhoto} />
@@ -1485,11 +1520,37 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
             <button onClick={() => { setPhoto(''); setPhotoCaption(''); }}>사진 빼기</button>
           </>
         )}
+        {!photo && <p className="hint">사진 없이 제출해도 돼요. 다음 단계에서 확인하고 제출해요.</p>}
+      </section>
+      )}
+      {step === 5 && (
+      <section className="card step-card">
+        <h3><span className="step-num">5</span> 제출 전 확인</h3>
+        <ul className="submit-check">
+          <li className={title.trim() ? 'ok' : 'missing'}>
+            표제 {title.trim() ? `— ${title.trim()}` : '아직 없어요'}
+            {!title.trim() && <button type="button" onClick={() => goStep(3)}>3단계로 가기</button>}
+          </li>
+          <li className={chars >= 50 ? 'ok' : 'missing'}>
+            본문 {chars}자{chars < 50 ? ' · 50자 이상 써야 해요' : ''}
+            {chars < 50 && <button type="button" onClick={() => goStep(3)}>3단계로 가기</button>}
+          </li>
+          <li className="ok">종류 — {type}</li>
+          <li className="ok">사진 {photo ? '넣었어요' : '없이 제출해요'}</li>
+        </ul>
+        <p className="hint">미리보기에서 신문에 실릴 모습을 확인해 보세요.</p>
         <button className="primary big submit-btn" disabled={busy || room.acceptingArticles === false} onClick={submit}>
           {room.acceptingArticles === false ? '기사 접수 마감'
-            : resubmitId ? '5단계 · 고쳐서 다시 제출하기' : '5단계 · 기사 제출하기'}
+            : resubmitId ? '고쳐서 다시 제출하기' : '기사 제출하기'}
         </button>
       </section>
+      )}
+      <div className="step-nav">
+        <button type="button" disabled={step === 1} onClick={() => goStep(step - 1)}>이전</button>
+        {step < 5 && (
+          <button type="button" className="primary" onClick={() => goStep(step + 1)}>다음</button>
+        )}
+      </div>
       </div>
       <aside className="write-preview" aria-label="기사 미리보기">
         <details className="preview-details" open={typeof window === 'undefined' || window.innerWidth > 760}>
