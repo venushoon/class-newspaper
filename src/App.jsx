@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
+  collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, increment,
   onSnapshot, query, where, writeBatch, getCountFromServer, limit,
   serverTimestamp, deleteField, runTransaction,
 } from 'firebase/firestore';
@@ -17,6 +17,8 @@ import {
   photoSizeOf, hasManualPhotoSize, PHOTO_SIZE_MIN, PHOTO_SIZE_MAX,
   photoPosOf, hasManualPhotoPos, photoWidthOf, photoSideWidthOf,
   densityOf, columnsOf, layoutOf, pageLayoutsOf, TEMPLATES, templateOf, hasTemplate,
+  titleScaleOf, articleSpanOf, photoStyleOf, photoFilterCss, PHOTO_FILTERS,
+  THEMES, themeOf, MASTHEAD_FONTS, ELEMENT_TYPES, elementsOf, designOf,
 } from './lib.js';
 
 const ARTICLE_TYPES = ['학급 소식', '인터뷰', '자유 기사'];
@@ -73,6 +75,7 @@ const snapshotOf = (r) => {
   if (typeof r?.publisher === 'string') snap.publisher = r.publisher.slice(0, 60);
   if (typeof r?.editorName === 'string') snap.editorName = r.editorName.slice(0, 40);
   if (typeof r?.editorNote === 'string') snap.editorNote = r.editorNote.slice(0, 1000);
+  Object.assign(snap, designOf(r));
   return snap;
 };
 const publishedOf = (room) => asArray(room?.publishedIssues)
@@ -83,6 +86,7 @@ const publishedOf = (room) => asArray(room?.publishedIssues)
     ...snapshotOf(r),
     ...(isPubId(r.pubId) ? { pubId: r.pubId } : {}),
     ...(r.publicHidden === true ? { publicHidden: true } : {}),
+    ...(Number.isFinite(Number(r.views)) ? { views: Math.max(0, Number(r.views)) } : {}),
   }))
   .sort((x, y) => Number(x.issue) - Number(y.issue));
 
@@ -113,6 +117,7 @@ const settingsOf = (room) => {
     densityFirst: first.density, columnsFirst: first.columns,
     densityRest: rest.density, columnsRest: rest.columns,
     templateFirst: first.template, templateRest: rest.template,
+    ...designOf(room),
   };
 };
 // 참여번호: 선생님이 직접 정한다(영어·한글·숫자·특수기호 혼합, 공백 없이 4~20자).
@@ -223,6 +228,12 @@ function buildPublicArticleData(a, orderIdx) {
   };
   if (hasManualPhotoSize(a)) data.photoSize = Math.round(Number(a.photoSize));
   if (hasManualPhotoPos(a)) data.photoPos = a.photoPos;
+  data.titleScale = titleScaleOf(a);
+  data.articleSpan = articleSpanOf(a);
+  const ps = photoStyleOf(a);
+  data.photoCropX = ps.cropX; data.photoCropY = ps.cropY;
+  data.photoCropZoom = ps.cropZoom; data.photoRadius = ps.radius;
+  data.photoFilter = ps.filter;
   return data;
 }
 
@@ -256,6 +267,13 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
     ? doc(db, 'publicIssues', existingPubId)
     : doc(collection(db, 'publicIssues'));
   const pubId = pubRef.id;
+  let preservedViews = 0;
+  if (isPubId(existingPubId)) {
+    try {
+      const old = await getDoc(pubRef);
+      if (old.exists()) preservedViews = Math.max(0, Number(old.data().views) || 0);
+    } catch { /* 조회수 보존 실패해도 재발행은 계속 */ }
+  }
   const pubMeta = {
     ownerUid,
     issue: String(record.issue),
@@ -276,6 +294,8 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
     templateFirst: hasTemplate(record.templateFirst) ? record.templateFirst : 'classic',
     templateRest: hasTemplate(record.templateRest) ? record.templateRest : 'classic',
     pageLayouts: pageLayoutsOf(record),
+    ...designOf(record),
+    views: preservedViews,
     ready: false,
     updatedAt: serverTimestamp(),
   };
@@ -287,7 +307,9 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
     if (e?.code !== 'permission-denied') throw e;
     const {
       densityFirst, columnsFirst, densityRest, columnsRest,
-      templateFirst, templateRest, pageLayouts, ...restMeta
+      templateFirst, templateRest, pageLayouts, theme, mastheadFont,
+      mastheadScale, mastheadColor, mastheadLogo, showHeaderFooter,
+      elements, views, ...restMeta
     } = pubMeta;
     await setDoc(pubRef, restMeta);
   }
@@ -320,10 +342,12 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
   } catch (e) {
     // 사진 위치(photoPos) 규칙 게시 전이면 공개본 쓰기가 거부된다.
     // 위치만 빼고 다시 써서 발행 자체는 막히지 않게 한다(기본 배치로 나간다).
-    if (e?.code !== 'permission-denied'
-      || !prepared.some(({ data }) => 'photoPos' in data)) throw e;
+    if (e?.code !== 'permission-denied') throw e;
     await writeChunks(prepared.map(({ id, data }) => {
-      const { photoPos, ...rest } = data;
+      const {
+        photoPos, titleScale, articleSpan, photoCropX, photoCropY,
+        photoCropZoom, photoRadius, photoFilter, ...rest
+      } = data;
       return { id, data: rest };
     }));
   }
@@ -389,6 +413,10 @@ async function publishIssue(room, articles, ownerUid, showToast) {
     densityRest: snapSettings.densityRest, columnsRest: snapSettings.columnsRest,
     templateFirst: snapSettings.templateFirst, templateRest: snapSettings.templateRest,
     pageLayouts: snapSettings.pageLayouts,
+    theme: snapSettings.theme, mastheadFont: snapSettings.mastheadFont,
+    mastheadScale: snapSettings.mastheadScale, mastheadColor: snapSettings.mastheadColor,
+    mastheadLogo: snapSettings.mastheadLogo,
+    showHeaderFooter: snapSettings.showHeaderFooter, elements: snapSettings.elements,
   };
   const pubId = await writePublicIssueSnapshot({
     ownerUid,
@@ -1921,6 +1949,268 @@ function PhotoSizeNumberInputs({ editing, setEditing }) {
     </div>
   );
 }
+/* 기사별 디자인 조절(제목 크기·단 너비·사진 자르기/모서리/필터).
+   기사 검토 편집 박스와 미리보기 속성 패널이 함께 쓴다. */
+function ArticleDesignControls({ value, onChange, compact = false }) {
+  const ps = photoStyleOf(value);
+  const set = (patch) => onChange({ ...value, ...patch });
+  return (
+    <div className={`article-design-controls${compact ? ' compact' : ''}`}>
+      <label>제목 크기 {titleScaleOf(value)}%
+        <input type="range" min="70" max="170" step="5" value={titleScaleOf(value)}
+          onChange={(e) => set({ titleScale: Number(e.target.value) })} />
+      </label>
+      <div className="row wrap design-row">
+        <strong>단 너비</strong>
+        {[['auto', '자동(단 안)'], ['full', '전폭']].map(([v, label]) => (
+          <button key={v} type="button" className={articleSpanOf(value) === v ? 'primary' : ''}
+            aria-pressed={articleSpanOf(value) === v}
+            onClick={() => set({ articleSpan: v })}>{label}</button>
+        ))}
+      </div>
+      {value.photo && (
+        <>
+          <div className="design-grid">
+            <label>사진 가로 위치 {ps.cropX}%
+              <input type="range" min="0" max="100" step="5" value={ps.cropX}
+                onChange={(e) => set({ photoCropX: Number(e.target.value) })} /></label>
+            <label>사진 세로 위치 {ps.cropY}%
+              <input type="range" min="0" max="100" step="5" value={ps.cropY}
+                onChange={(e) => set({ photoCropY: Number(e.target.value) })} /></label>
+            <label>사진 확대(자르기) {ps.cropZoom}%
+              <input type="range" min="100" max="250" step="10" value={ps.cropZoom}
+                onChange={(e) => set({ photoCropZoom: Number(e.target.value) })} /></label>
+            <label>둥근 모서리 {ps.radius}px
+              <input type="range" min="0" max="36" step="2" value={ps.radius}
+                onChange={(e) => set({ photoRadius: Number(e.target.value) })} /></label>
+          </div>
+          <div className="row wrap design-row">
+            <strong>사진 필터</strong>
+            {PHOTO_FILTERS.map((v) => (
+              <button key={v} type="button" className={ps.filter === v ? 'primary' : ''}
+                aria-pressed={ps.filter === v}
+                onClick={() => set({ photoFilter: v })}>
+                {{ none: '원본', mono: '흑백', sepia: '세피아', vivid: '선명하게' }[v]}
+              </button>
+            ))}
+          </div>
+          <figure className="design-photo-preview">
+            <span className="photo-crop-frame" style={{ borderRadius: ps.radius }}>
+              <img src={value.photo} alt="사진 자르기 미리보기" style={{
+                objectPosition: `${ps.cropX}% ${ps.cropY}%`,
+                transform: `scale(${ps.cropZoom / 100})`,
+                filter: photoFilterCss(ps.filter), borderRadius: ps.radius,
+              }} />
+            </span>
+          </figure>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* 기사별 댓글·교사 메모: 주인만 읽는 하위 컬렉션이라 학생·학부모에게
+   보이지 않는다. 규칙 게시 전에는 안내만 표시한다. */
+function ArticleComments({ roomCode, articleId, authUser, showToast }) {
+  const [items, setItems] = useState(null);
+  const [draft, setDraft] = useState('');
+  const [kind, setKind] = useState('memo');
+  useEffect(() => {
+    const col = collection(db, 'rooms', roomCode, 'articles', articleId, 'comments');
+    return onSnapshot(col, (snap) => setItems(
+      snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0))),
+    () => setItems([]));
+  }, [roomCode, articleId]);
+  const add = async () => {
+    const body = draft.trim().slice(0, 1000);
+    if (!body) return;
+    try {
+      await addDoc(collection(db, 'rooms', roomCode, 'articles', articleId, 'comments'), {
+        body, kind, authorUid: authUser.uid,
+        authorName: authUser.displayName || '선생님', createdAt: serverTimestamp(),
+      });
+      setDraft('');
+    } catch (e) {
+      showToast(e?.code === 'permission-denied'
+        ? '메모 저장이 거부됐어요. 새 Firestore 규칙을 게시한 뒤 쓸 수 있어요.'
+        : `메모 저장 실패: ${e.message}`);
+    }
+  };
+  const remove = async (id) => {
+    try {
+      await deleteDoc(doc(db, 'rooms', roomCode, 'articles', articleId, 'comments', id));
+    } catch (e) { showToast(`메모 삭제 실패: ${e.message}`); }
+  };
+  return (
+    <div className="article-comments">
+      <strong>교사 메모 · 댓글</strong>
+      <span className="hint">선생님에게만 보여요. 학생·학부모 지면에는 나오지 않아요.</span>
+      {items === null ? <p className="hint">불러오는 중이에요…</p>
+        : items.length === 0 ? <p className="hint">아직 메모가 없어요.</p>
+          : (
+            <ul>
+              {items.map((c) => (
+                <li key={c.id}>
+                  <span className="badge">{c.kind === 'comment' ? '댓글' : '메모'}</span>
+                  <span>{c.body}</span>
+                  <button type="button" onClick={() => remove(c.id)}>삭제</button>
+                </li>
+              ))}
+            </ul>
+          )}
+      <div className="row wrap">
+        <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="메모 종류">
+          <option value="memo">교사 메모</option>
+          <option value="comment">댓글</option>
+        </select>
+        <input value={draft} maxLength={1000} placeholder="이 기사에 남길 메모"
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && add()} />
+        <button type="button" className="primary" onClick={add}>남기기</button>
+      </div>
+    </div>
+  );
+}
+
+/* 신문 전체 디자인 설정: 색상 테마·제호·지면 요소·머리글/바닥글. */
+function DesignSettings({ form, setForm, showToast }) {
+  const design = designOf(form);
+  const set = (patch) => setForm({ ...form, ...patch });
+  const elements = design.elements;
+  const setElements = (next) => set({
+    elements: next.map((e, i) => ({ ...e, order: i * 10 })),
+  });
+  const addElement = (type) => {
+    const label = ELEMENT_TYPES.find(([k]) => k === type)?.[1] || '알림';
+    setElements([...elements, {
+      id: `el-${Date.now().toString(36)}-${elements.length}`,
+      type, title: type === 'divider' ? '' : label,
+      body: type === 'schedule' ? '월 | 행사\n화 | 행사'
+        : type === 'weather' ? '맑음 · 최고 24도' : '내용을 입력하세요.',
+      page: 0, order: elements.length * 10,
+    }]);
+  };
+  const moveElement = (idx, dir) => {
+    const next = [...elements];
+    const to = idx + dir;
+    if (to < 0 || to >= next.length) return;
+    [next[idx], next[to]] = [next[to], next[idx]];
+    setElements(next);
+  };
+  const onLogo = async (file) => {
+    if (!file) return;
+    try {
+      const logo = await compressPhoto(file, 420, 180000);
+      set({ mastheadLogo: logo });
+      showToast('로고 이미지를 넣었어요. 설정 저장을 눌러 적용하세요.');
+    } catch { showToast('로고 이미지를 읽지 못했어요. 다른 이미지로 해 주세요.'); }
+  };
+  return (
+    <>
+      <h3>색상 테마</h3>
+      <div className="theme-grid" role="group" aria-label="색상 테마">
+        {THEMES.map((t) => (
+          <button key={t.id} type="button"
+            className={`theme-card${design.theme === t.id ? ' on' : ''}`}
+            aria-pressed={design.theme === t.id}
+            style={{ background: t.bg, color: t.ink, borderColor: t.accent }}
+            onClick={() => set({ theme: t.id })}>
+            <span className="theme-swatch" style={{ background: t.accent }} />
+            <strong>{t.name}</strong>
+            <span style={{ color: t.muted }}>제호 · 제목 · 구분선</span>
+          </button>
+        ))}
+      </div>
+
+      <h3>제호 꾸미기</h3>
+      <div className="segmented" role="group" aria-label="제호 글꼴">
+        {MASTHEAD_FONTS.map(([key, label]) => (
+          <button key={key} type="button" className={design.mastheadFont === key ? 'on' : ''}
+            aria-pressed={design.mastheadFont === key}
+            onClick={() => set({ mastheadFont: key })}>{label}</button>
+        ))}
+      </div>
+      <div className="settings-grid">
+        <label>제호 크기 {design.mastheadScale}%
+          <input type="range" min="65" max="150" step="5" value={design.mastheadScale}
+            onChange={(e) => set({ mastheadScale: Number(e.target.value) })} />
+        </label>
+        <label>제호 색
+          <span className="row">
+            <input type="color" value={design.mastheadColor || themeOf(design.theme).ink}
+              onChange={(e) => set({ mastheadColor: e.target.value })} />
+            <button type="button" onClick={() => set({ mastheadColor: '' })}>테마 색</button>
+          </span>
+        </label>
+        <label>로고 이미지
+          <input type="file" accept="image/*" onChange={(e) => onLogo(e.target.files?.[0])} />
+        </label>
+      </div>
+      {design.mastheadLogo && (
+        <div className="row wrap">
+          <img className="masthead-logo-preview" src={design.mastheadLogo} alt="제호 로고 미리보기" />
+          <button type="button" onClick={() => set({ mastheadLogo: '' })}>로고 빼기</button>
+        </div>
+      )}
+      <label className="check-row">
+        <input type="checkbox" checked={design.showHeaderFooter}
+          onChange={(e) => set({ showHeaderFooter: e.target.checked })} />
+        머리글·바닥글 보이기 <span className="step-optional">면마다 쪽번호·날짜·신문 이름</span>
+      </label>
+
+      <h3>지면 요소</h3>
+      <p className="hint">알림 박스·일정 표·날씨 칸을 원하는 면에 넣어요. 순서 버튼으로 위아래를 바꿔요.</p>
+      <div className="row wrap">
+        {ELEMENT_TYPES.map(([key, label]) => (
+          <button key={key} type="button" onClick={() => addElement(key)}>+ {label}</button>
+        ))}
+      </div>
+      {elements.map((el, idx) => (
+        <div key={el.id} className="element-editor">
+          <div className="row wrap">
+            <strong>{ELEMENT_TYPES.find(([k]) => k === el.type)?.[1]}</strong>
+            <label>면
+              <input type="number" min="1" max="40" value={el.page + 1}
+                onChange={(e) => setElements(elements.map((x, i) => (i === idx
+                  ? { ...x, page: Math.max(0, Number(e.target.value || 1) - 1) } : x)))} />
+            </label>
+            <button type="button" onClick={() => moveElement(idx, -1)}>위로</button>
+            <button type="button" onClick={() => moveElement(idx, 1)}>아래로</button>
+            <button type="button" onClick={() => setElements(elements.filter((_, i) => i !== idx))}>삭제</button>
+          </div>
+          {el.type !== 'divider' && (
+            <>
+              <input value={el.title} maxLength={80} placeholder="요소 제목"
+                onChange={(e) => setElements(elements.map((x, i) => (i === idx
+                  ? { ...x, title: e.target.value } : x)))} />
+              <textarea rows={el.type === 'schedule' ? 4 : 2} value={el.body} maxLength={1000}
+                placeholder={el.type === 'schedule' ? '한 줄에 하나씩, 예: 월 | 체육대회' : '내용'}
+                onChange={(e) => setElements(elements.map((x, i) => (i === idx
+                  ? { ...x, body: e.target.value } : x)))} />
+            </>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/* 학부모 링크 QR: 링크가 있는 발행호마다 자동 생성한다. */
+function ParentQr({ link, label }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    let alive = true;
+    if (!link) { setUrl(''); return; }
+    import('qrcode')
+      .then((m) => m.default.toDataURL(link, { width: 320, margin: 2 }))
+      .then((u) => { if (alive) setUrl(u); })
+      .catch(() => { if (alive) setUrl(''); });
+    return () => { alive = false; };
+  }, [link]);
+  return url ? <img className="parent-qr" src={url} alt={`${label} QR 코드`} /> : null;
+}
+
 function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, initialArchive, initialTab, onRoomDeleted }) {
   const [articles, setArticles] = useState([]);
   const [studentsText, setStudentsText] = useState('');
@@ -2282,16 +2572,121 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       if (typeof a.uid === 'string' && a.uid && a.uid.length <= 128) payload.uid = a.uid;
       if (hasManualPhotoSize(a)) payload.photoSize = Math.round(Number(a.photoSize));
       if (hasManualPhotoPos(a)) payload.photoPos = a.photoPos;
+      payload.titleScale = titleScaleOf(a); payload.articleSpan = articleSpanOf(a);
+      const cps = photoStyleOf(a);
+      payload.photoCropX = cps.cropX; payload.photoCropY = cps.cropY;
+      payload.photoCropZoom = cps.cropZoom; payload.photoRadius = cps.radius;
+      payload.photoFilter = cps.filter;
       try {
         await addDoc(collection(db, 'rooms', room.code, 'articles'), payload);
       } catch (e) {
         // 사진 위치 규칙 게시 전이면 위치만 빼고 복사한다.
-        if (e?.code !== 'permission-denied' || !('photoPos' in payload)) throw e;
-        const { photoPos, ...rest } = payload;
+        if (e?.code !== 'permission-denied') throw e;
+        const {
+          photoPos, titleScale, articleSpan, photoCropX, photoCropY,
+          photoCropZoom, photoRadius, photoFilter, ...rest
+        } = payload;
         await addDoc(collection(db, 'rooms', room.code, 'articles'), rest);
       }
       showToast(`'${textOf(a.title, '제목 없음')}' 기사를 제${currentIssue}호로 복사했어요.`);
     } catch (e) { showToast(`복사 실패: ${e.message}`); }
+    finally { setBusy(false); }
+  };
+
+  // 지난호 복제: 승인 기사를 현재 호 검토 중으로 복사하고, 그 호의
+  // 템플릿·디자인 설정을 현재 호에 적용한다. 원본 지난호는 그대로다.
+  const duplicatePastIssue = async (rec) => {
+    if (!rec) return;
+    setBusy(true);
+    try {
+      const source = await fetchIssueApprovedArticles(
+        room.code, rec.issue, publishedEmpty);
+      const currentSnap = await getDocs(query(
+        collection(db, 'rooms', room.code, 'articles'),
+        where('issue', '==', currentIssue)));
+      const currentCount = currentSnap.size;
+      if (!confirm(
+        `제${rec.issue}호 승인 기사 ${source.length}건을 현재 제${currentIssue}호로 복제할까요?\n`
+        + '복제 기사는 검토 중 상태로 들어가고, 제'
+        + `${rec.issue}호 템플릿·색상 테마·제호·지면 요소가 현재 호에 적용돼요.`
+        + (currentCount > 0 ? `\n현재 호 기사 ${currentCount}건은 지워지지 않고 뒤에 붙어요.` : ''))) return;
+      const baseOrder = Date.now();
+      const payloads = source.map((a, idx) => {
+        const payload = {
+          type: textOf(a.type, '학급 소식').slice(0, 20),
+          title: textOf(a.title, '제목 없음').slice(0, 200),
+          subtitle: textOf(a.subtitle).slice(0, 200),
+          body: textOf(a.body).slice(0, 10000),
+          useQuote: a.useQuote === true,
+          quote: textOf(a.quote).slice(0, 120),
+          photo: typeof a.photo === 'string' && a.photo.startsWith('data:image/') ? a.photo : '',
+          photoCaption: textOf(a.photoCaption).slice(0, 200),
+          author: textOf(a.author, '이름 없음').slice(0, 50),
+          status: 'pending', issue: currentIssue,
+          order: baseOrder + idx * 10, createdAt: serverTimestamp(),
+          titleScale: titleScaleOf(a), articleSpan: articleSpanOf(a),
+          photoCropX: photoStyleOf(a).cropX, photoCropY: photoStyleOf(a).cropY,
+          photoCropZoom: photoStyleOf(a).cropZoom,
+          photoRadius: photoStyleOf(a).radius, photoFilter: photoStyleOf(a).filter,
+        };
+        if (typeof a.uid === 'string' && a.uid && a.uid.length <= 128) payload.uid = a.uid;
+        if (hasManualPhotoSize(a)) payload.photoSize = Math.round(Number(a.photoSize));
+        if (hasManualPhotoPos(a)) payload.photoPos = a.photoPos;
+        return payload;
+      });
+      const writePayloads = async (items) => {
+        for (let i = 0; i < items.length; i += 20) {
+          const batch = writeBatch(db);
+          items.slice(i, i + 20).forEach((payload) => batch.set(
+            doc(collection(db, 'rooms', room.code, 'articles')), payload));
+          await batch.commit();
+        }
+      };
+      try {
+        await writePayloads(payloads);
+      } catch (e) {
+        if (e?.code !== 'permission-denied') throw e;
+        await writePayloads(payloads.map((payload) => {
+          const {
+            photoPos, titleScale, articleSpan, photoCropX, photoCropY,
+            photoCropZoom, photoRadius, photoFilter, ...rest
+          } = payload;
+          return rest;
+        }));
+      }
+      const layouts = pageLayoutsOf(rec);
+      const designData = {
+        size: sizeOf(rec.size || room.size),
+        sheetStyle: rec.sheetStyle || roomSettings.sheetStyle,
+        colorMode: rec.colorMode || roomSettings.colorMode,
+        language: rec.language || roomSettings.language,
+        pageLayouts: layouts,
+        templateFirst: layouts[0].template,
+        densityFirst: layouts[0].density, columnsFirst: layouts[0].columns,
+        templateRest: (layouts[1] || layouts[0]).template,
+        densityRest: (layouts[1] || layouts[0]).density,
+        columnsRest: (layouts[1] || layouts[0]).columns,
+        ...designOf(rec),
+      };
+      try {
+        await writeDoc(roomRef, designData);
+        onRoomChange(designData);
+      } catch (e) {
+        if (e?.code !== 'permission-denied') throw e;
+        const {
+          pageLayouts, templateFirst, templateRest, theme, mastheadFont,
+          mastheadScale, mastheadColor, mastheadLogo, showHeaderFooter,
+          elements, ...restData
+        } = designData;
+        await writeDoc(roomRef, restData);
+        onRoomChange(restData);
+        showToast('기사는 복제했어요. 템플릿·디자인 적용은 새 규칙을 게시한 뒤에 돼요.');
+        return;
+      }
+      delete thumbCacheRef.current[currentIssue];
+      setEditIssue(null); setStatusFilter('all'); setTab('articles');
+      showToast(`제${rec.issue}호를 현재 제${currentIssue}호로 복제했어요. 기사 검토에서 확인하세요.`);
+    } catch (e) { showToast(`지난호 복제 실패: ${e.message}`); }
     finally { setBusy(false); }
   };
 
@@ -2575,6 +2970,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       photoSize: hasManualPhotoSize(editing)
         ? Math.round(Number(editing.photoSize)) : deleteField(),
       photoPos: hasManualPhotoPos(editing) ? editing.photoPos : deleteField(),
+      titleScale: titleScaleOf(editing), articleSpan: articleSpanOf(editing),
+      photoCropX: photoStyleOf(editing).cropX, photoCropY: photoStyleOf(editing).cropY,
+      photoCropZoom: photoStyleOf(editing).cropZoom,
+      photoRadius: photoStyleOf(editing).radius, photoFilter: photoStyleOf(editing).filter,
     };
     try {
       await writeDoc(artRef(editing.id), data);
@@ -2583,12 +2982,15 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     } catch (e) {
       // 사진 위치 규칙 게시 전이면 위치 저장만 거부된다. 위치를 빼고
       // 나머지는 저장하고, 규칙 게시가 필요하다고 안내한다.
-      if (e?.code === 'permission-denied' && hasManualPhotoPos(editing)) {
+      if (e?.code === 'permission-denied') {
         try {
-          const { photoPos, ...rest } = data;
+          const {
+            photoPos, titleScale, articleSpan, photoCropX, photoCropY,
+            photoCropZoom, photoRadius, photoFilter, ...rest
+          } = data;
           await writeDoc(artRef(editing.id), rest);
           setEditing(null);
-          showToast('수정했어요. 다만 사진 위치는 새 규칙을 게시한 뒤에 저장돼요.');
+          showToast('수정했어요. 다만 사진 위치·디자인 조절은 새 규칙을 게시한 뒤에 저장돼요.');
           return;
         } catch { /* 아래 실패 안내로 */ }
       }
@@ -2628,6 +3030,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         pageLayouts: pageLayoutsOf(
           Array.isArray(pastRecord.pageLayouts) ? pastRecord : roomSettings),
         acceptingArticles: roomSettings.acceptingArticles,
+        ...designOf({ ...roomSettings, ...pastRecord }),
       });
     } else {
       setSettingsForm({
@@ -2660,7 +3063,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           columnsRest: (layouts[1] || layouts[0]).columns,
           templateFirst: layouts[0].template,
           templateRest: (layouts[1] || layouts[0]).template,
-          pageLayouts: layouts,
+          pageLayouts: layouts, ...designOf(f),
         }
         : r));
       setBusy(true);
@@ -2701,7 +3104,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       columnsRest: (layouts[1] || layouts[0]).columns,
       templateFirst: layouts[0].template,
       templateRest: (layouts[1] || layouts[0]).template,
-      pageLayouts: layouts,
+      pageLayouts: layouts, ...designOf(f),
       acceptingArticles: f.acceptingArticles,
     };
     setBusy(true);
@@ -2718,11 +3121,13 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         try {
           const {
             densityFirst, columnsFirst, densityRest, columnsRest,
-            templateFirst, templateRest, pageLayouts, ...restData
+            templateFirst, templateRest, pageLayouts, theme, mastheadFont,
+            mastheadScale, mastheadColor, mastheadLogo, showHeaderFooter,
+            elements, ...restData
           } = data;
           await writeDoc(roomRef, restData);
           onRoomChange(restData);
-          showToast('설정을 저장했어요. 다만 템플릿·지면 레이아웃은 새 규칙을 게시한 뒤에 저장돼요.');
+          showToast('설정을 저장했어요. 다만 템플릿·디자인 설정은 새 규칙을 게시한 뒤에 저장돼요.');
           return;
         } catch { /* 아래 실패 안내로 */ }
       }
@@ -2786,7 +3191,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           <button className="preview-close" onClick={closeArchive}
             title="신문 목록으로 돌아가요">닫기</button>
         </div>
-        <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
+        <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: ${printMode === 'screen' ? '4mm' : '10mm'}; } }`}</style>
         {archiveLoading && <p className="hint no-print">신문을 불러오는 중이에요…</p>}
         <div className="archive-sheets">
           {sheets.map((sh) => (
@@ -3065,6 +3470,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                     </div>
                   </div>
                 )}
+                <ArticleDesignControls value={editing} onChange={setEditing} />
+                <ArticleComments roomCode={room.code} articleId={a.id}
+                  authUser={authUser} showToast={showToast} />
                 <div className="row">
                   <button className="primary" onClick={saveEdit}>저장</button>
                   <button onClick={() => setEditing(null)}>취소</button>
@@ -3203,7 +3611,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           togglePublicVisibility={togglePublicVisibility}
           createPublicLink={createPublicLink}
           setArchive={(v) => openArchive(v, 'papers')} includeCurrent={includeCurrent}
-          setIncludeCurrent={setIncludeCurrent} />
+          setIncludeCurrent={setIncludeCurrent} duplicatePastIssue={duplicatePastIssue} />
       )}
       {tab === 'ai' && (
         <main className="teacher-panel"><section className="card side-card">
@@ -3316,6 +3724,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           </div>
           <p className="hint">지면은 고른 크기의 비율로 짜이고, 인쇄 창에서 그 크기로 맞춰 인쇄해요. A2는 대판이라 한 면에 기사가 더 많이 들어가요.</p>
 
+          <DesignSettings form={settingsForm} setForm={setSettingsForm}
+            showToast={showToast} />
           <h3>지면 템플릿</h3>
           <p className="hint">
             템플릿은 미리보기 화면에서 면(1면, 2면, 3면…)을 골라 예시를 보고 정해요.
@@ -3404,6 +3814,12 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                   {link && !rec.publicHidden ? (
                     <>
                       <p className="link-box">{link}</p>
+                      <div className="row wrap parent-qr-row">
+                        <ParentQr link={link} label={`제${rec.issue}호 학부모용 링크`} />
+                        <span className="hint">
+                          QR을 찍으면 바로 열려요 · 조회수 {Number(rec.views) || 0}회
+                        </span>
+                      </div>
                       <div className="row wrap">
                         <button className="primary"
                           onClick={() => copyText(link, `제${rec.issue}호 학부모용 링크`)}>
@@ -3673,6 +4089,16 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   const [galleryTargetPage, setGalleryTargetPage] = useState(0); // 적용할 면 번호(0=1면)
   const [tplOverride, setTplOverride] = useState(null);
   const [printApprovedOnly, setPrintApprovedOnly] = useState(false);
+  const [selectedId, setSelectedId] = useState(null);
+  const [propertyDraft, setPropertyDraft] = useState(null);
+  const [zoomMode, setZoomMode] = useState('fit'); // fit | 숫자(0.5~1.5)
+  const [wrapWidth, setWrapWidth] = useState(0);
+  const [printMode, setPrintMode] = useState('print'); // print | screen
+  const [exportBusy, setExportBusy] = useState(false);
+  const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
+  const undoStackRef = useRef([]);
+  const redoStackRef = useRef([]);
+  const sheetWrapRef = useRef(null);
   useEffect(() => { setSize(sizeOf(room.size)); }, [room.size]);
   const showPending = isOwner && includePending && !printApprovedOnly;
 
@@ -3697,6 +4123,193 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   const approved = (articles || []).filter((a) => a.status === 'approved');
   const pending = (articles || []).filter((a) => a.status === 'pending');
   const shown = showPending ? [...approved, ...pending].sort(byOrder) : approved;
+  const selectedArticle = shown.find((a) => a.id === selectedId) || null;
+  useEffect(() => {
+    setPropertyDraft(selectedArticle ? { ...selectedArticle } : null);
+  }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const el = sheetWrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setWrapWidth(el.clientWidth));
+    ro.observe(el); setWrapWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  const sheetBaseWidth = size === 'A2' ? 980 : size === 'A4' ? 720 : 860;
+  const fitZoom = wrapWidth > 0
+    ? Math.min(1.15, Math.max(0.32, (wrapWidth - 8) / sheetBaseWidth)) : 1;
+  const effectiveZoom = zoomMode === 'fit' ? fitZoom : zoomMode;
+  const historySnapshot = () => ({
+    articles: (articles || []).map((a) => ({
+      id: a.id, order: a.order, title: a.title, subtitle: a.subtitle,
+      body: a.body, photoSize: a.photoSize ?? null, photoPos: a.photoPos ?? null,
+      titleScale: titleScaleOf(a), articleSpan: articleSpanOf(a),
+      photoCropX: photoStyleOf(a).cropX, photoCropY: photoStyleOf(a).cropY,
+      photoCropZoom: photoStyleOf(a).cropZoom,
+      photoRadius: photoStyleOf(a).radius, photoFilter: photoStyleOf(a).filter,
+    })),
+    tplOverride: tplOverride ? { ...tplOverride } : null,
+  });
+  const syncHistoryCounts = () => setHistoryCounts({
+    undo: undoStackRef.current.length, redo: redoStackRef.current.length,
+  });
+  const pushHistory = () => {
+    if (!isOwner) return;
+    undoStackRef.current = [...undoStackRef.current.slice(-39), historySnapshot()];
+    redoStackRef.current = [];
+    syncHistoryCounts();
+  };
+  const applyHistory = async (snap) => {
+    const byId = new Map(snap.articles.map((a) => [a.id, a]));
+    setArticles((prev) => (prev || []).map((a) => {
+      const h = byId.get(a.id);
+      if (!h) return a;
+      const next = { ...a, ...h };
+      if (h.photoSize == null) delete next.photoSize;
+      if (h.photoPos == null) delete next.photoPos;
+      return next;
+    }).sort(byOrder));
+    setTplOverride(snap.tplOverride);
+    try {
+      const batch = writeBatch(db);
+      snap.articles.forEach((h) => {
+        batch.update(doc(db, 'rooms', room.code, 'articles', h.id), {
+          order: h.order, title: h.title, subtitle: h.subtitle || '',
+          body: h.body, titleScale: h.titleScale, articleSpan: h.articleSpan,
+          photoCropX: h.photoCropX, photoCropY: h.photoCropY,
+          photoCropZoom: h.photoCropZoom, photoRadius: h.photoRadius,
+          photoFilter: h.photoFilter,
+          photoSize: h.photoSize == null ? deleteField() : h.photoSize,
+          photoPos: h.photoPos == null ? deleteField() : h.photoPos,
+          teacherProof: deleteField(),
+        });
+      });
+      if (snap.tplOverride) {
+        batch.update(doc(db, 'rooms', room.code),
+          { ...snap.tplOverride, teacherProof: deleteField() });
+      }
+      await batch.commit();
+      if (snap.tplOverride) onRoomChange?.(snap.tplOverride);
+    } catch (e) {
+      showToast(e?.code === 'permission-denied'
+        ? '화면에는 반영했어요. 저장은 새 규칙을 게시한 뒤에 돼요.'
+        : `실행 취소 저장 실패: ${e.message}`);
+    }
+  };
+  const undo = async () => {
+    const snap = undoStackRef.current[undoStackRef.current.length - 1];
+    if (!snap) return;
+    undoStackRef.current = undoStackRef.current.slice(0, -1);
+    redoStackRef.current = [...redoStackRef.current, historySnapshot()];
+    syncHistoryCounts();
+    await applyHistory(snap);
+    showToast('실행 취소했어요.');
+  };
+  const redo = async () => {
+    const snap = redoStackRef.current[redoStackRef.current.length - 1];
+    if (!snap) return;
+    redoStackRef.current = redoStackRef.current.slice(0, -1);
+    undoStackRef.current = [...undoStackRef.current, historySnapshot()];
+    syncHistoryCounts();
+    await applyHistory(snap);
+    showToast('다시 실행했어요.');
+  };
+  useEffect(() => {
+    if (!isOwner) return;
+    const onKey = (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+        || e.target?.isContentEditable) return;
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && e.shiftKey) { e.preventDefault(); redo(); }
+      else if (key === 'z') { e.preventDefault(); undo(); }
+      else if (key === 'y') { e.preventDefault(); redo(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }); // 매 렌더 최신 기사 상태로 단축키를 건다.
+  const saveArticlePatch = async (article, patch, message) => {
+    pushHistory();
+    setArticles((prev) => (prev || []).map(
+      (a) => (a.id === article.id ? { ...a, ...patch } : a)));
+    try {
+      await updateDoc(doc(db, 'rooms', room.code, 'articles', article.id),
+        { ...patch, teacherProof: deleteField() });
+      showToast(message);
+    } catch (e) {
+      showToast(e?.code === 'permission-denied'
+        ? '화면에는 반영했어요. 저장은 새 규칙을 게시한 뒤에 돼요.'
+        : `저장 실패: ${e.message}`);
+    }
+  };
+  const saveProperty = async () => {
+    if (!selectedArticle || !propertyDraft) return;
+    await saveArticlePatch(selectedArticle, {
+      titleScale: titleScaleOf(propertyDraft),
+      articleSpan: articleSpanOf(propertyDraft),
+      photoSize: hasManualPhotoSize(propertyDraft)
+        ? Math.round(Number(propertyDraft.photoSize)) : deleteField(),
+      photoPos: hasManualPhotoPos(propertyDraft) ? propertyDraft.photoPos : deleteField(),
+      photoCropX: photoStyleOf(propertyDraft).cropX,
+      photoCropY: photoStyleOf(propertyDraft).cropY,
+      photoCropZoom: photoStyleOf(propertyDraft).cropZoom,
+      photoRadius: photoStyleOf(propertyDraft).radius,
+      photoFilter: photoStyleOf(propertyDraft).filter,
+    }, '기사 속성을 저장했어요.');
+  };
+  const exportPng = async () => {
+    if (exportBusy) return;
+    setExportBusy(true);
+    const restorePending = showPending;
+    try {
+      if (restorePending) {
+        setPrintApprovedOnly(true);
+        await new Promise((r) => setTimeout(r, 180));
+      }
+      const sheet = sheetWrapRef.current?.querySelector('.sheet');
+      if (!sheet) throw new Error('지면이 아직 준비되지 않았어요.');
+      const clone = sheet.cloneNode(true);
+      clone.querySelectorAll('.no-print').forEach((el) => el.remove());
+      const inlineStyles = (src, dst) => {
+        const cs = window.getComputedStyle(src);
+        dst.setAttribute('style', `${cs.cssText};margin:0;box-shadow:none;`);
+        [...src.children].forEach((child, i) => {
+          if (dst.children[i]) inlineStyles(child, dst.children[i]);
+        });
+      };
+      inlineStyles(sheet, clone);
+      const width = sheet.offsetWidth;
+      const height = sheet.offsetHeight;
+      clone.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+      const html = new XMLSerializer().serializeToString(clone);
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">`
+        + `<foreignObject width="100%" height="100%">${html}</foreignObject></svg>`;
+      const img = new Image();
+      const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+      await new Promise((resolve, reject) => {
+        img.onload = resolve; img.onerror = reject; img.src = url;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = width * 2; canvas.height = height * 2;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('PNG를 만들지 못했어요.');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${room.name || '학급신문'}-제${room.issue}호-1면.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      showToast('승인 기사만 담긴 1면 PNG를 저장했어요.');
+    } catch (e) {
+      showToast(`PNG 저장 실패: ${e.message || '브라우저가 이미지 만들기를 막았어요.'} 인쇄·PDF 저장을 이용해 주세요.`);
+    } finally {
+      if (restorePending) setPrintApprovedOnly(false);
+      setExportBusy(false);
+    }
+  };
 
   // 인쇄·PDF는 승인 기사만: 포함 미리보기 중이어도 승인만으로 바꿔 찍고 되돌린다.
   // 브라우저 인쇄(Ctrl+P)로 바로 찍어도 검토 중 기사는 CSS로 숨긴다.
@@ -3727,6 +4340,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   // 자리(slot)에 새 순서를 끼워 넣고 호 전체를 0,10,20…으로 renumber해
   // 숨은 기사(반려·미포함 검토 중)의 상대 위치는 그대로 둔다.
   const reorderShown = async (nextShown) => {
+    pushHistory();
     const shownIds = new Set(nextShown.map((a) => a.id));
     const queue = [...nextShown];
     const nextAll = (articles || []).map((a) => (shownIds.has(a.id) ? queue.shift() : a));
@@ -3746,6 +4360,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   // 미리보기에서 사진 꼭지점을 끌어 바꾼 크기를 저장한다. 화면에 먼저
   // 반영해 쪽 나눔이 바로 다시 계산되고, 기존 photoSize 필드를 재사용한다.
   const resizePhoto = async (article, size) => {
+    pushHistory();
     setArticles((prev) => (prev || []).map(
       (a) => (a.id === article.id ? { ...a, photoSize: size } : a)));
     try {
@@ -3756,6 +4371,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   };
 
   const applyTemplate = async (tpl) => {
+    pushHistory();
     const pageIdx = galleryTargetPage;
     const current = settingsOf({ ...room, ...(tplOverride || {}) }).pageLayouts;
     const next = [...current];
@@ -3799,7 +4415,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   }, [pageCount, galleryTargetPage]);
 
   return (
-    <main>
+    <main className={printMode === 'screen' ? 'print-screen' : 'print-paper'}>
       <div className={`row no-print preview-tools tools-${size.toLowerCase()}`}>
         <label>크기
           <select value={size} onChange={(e) => setSize(e.target.value)}
@@ -3825,13 +4441,42 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
             템플릿
           </button>
         )}
+        {isOwner && (
+          <>
+            <button type="button" disabled={historyCounts.undo === 0} onClick={undo}
+              title="실행 취소 (Ctrl+Z)">↩ 취소</button>
+            <button type="button" disabled={historyCounts.redo === 0} onClick={redo}
+              title="다시 실행 (Ctrl+Shift+Z)">↪ 다시</button>
+            <span className="zoom-tools" role="group" aria-label="지면 확대 축소">
+              <button type="button" title="축소"
+                onClick={() => setZoomMode(Math.max(0.4, Math.round((effectiveZoom - 0.1) * 10) / 10))}>−</button>
+              <button type="button" className={zoomMode === 'fit' ? 'on' : ''}
+                title="화면 너비에 맞춤" onClick={() => setZoomMode('fit')}>
+                맞춤 {Math.round(effectiveZoom * 100)}%
+              </button>
+              <button type="button" title="확대"
+                onClick={() => setZoomMode(Math.min(1.5, Math.round((effectiveZoom + 0.1) * 10) / 10))}>+</button>
+            </span>
+          </>
+        )}
+        <label>PDF
+          <select value={printMode} onChange={(e) => setPrintMode(e.target.value)}
+            title="인쇄용은 여백을 두고, 화면용은 여백을 줄여 PDF로 저장해요">
+            <option value="print">인쇄용</option>
+            <option value="screen">화면용</option>
+          </select>
+        </label>
+        <button type="button" disabled={exportBusy} onClick={exportPng}
+          title="승인 기사만 담긴 1면을 PNG 이미지로 저장해요">
+          {exportBusy ? 'PNG 만드는 중…' : 'PNG 저장'}
+        </button>
         <button className="primary" onClick={printSheet}
           title={`승인 기사만 인쇄해요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`}>
           인쇄 · PDF 저장
         </button>
         {isOwner && shown.length > 1 && (
           <button type="button" className="preview-help"
-            title="기사 오른쪽 위 손잡이(⠿)를 끌어 순서를 바꾸세요. 첫 기사가 머리기사가 돼요. 사진 모서리 꼭지점을 끌면 사진 크기가 바뀌어요">
+            title="기사를 클릭하면 속성 패널이 열리고, 더블클릭하면 지면 위에서 바로 고쳐요. 선택한 기사의 손잡이(⠿)를 끌어 순서를 바꾸고 사진 모서리를 끌면 크기가 바뀌어요">
             안내
           </button>
         )}
@@ -3841,16 +4486,58 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
         )}
       </div>
       <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
-      <div className={`preview-layout${galleryOpen && isOwner ? ' gallery-open' : ''}`}>
-        <div className="preview-sheet-wrap">
+      <div className={`preview-layout${(galleryOpen || selectedArticle) && isOwner ? ' gallery-open' : ''}`}>
+        <div className="preview-sheet-wrap" ref={sheetWrapRef}
+          style={{ zoom: isOwner ? effectiveZoom : 1 }}>
           {articles === null
             ? <p className="hint no-print">신문을 불러오는 중이에요…</p>
             : <Sheet room={{ ...room, ...(tplOverride || {}) }}
                 issue={String(room.issue)} date={room.date} size={size}
                 articles={shown} markPending={showPending}
                 reorderable={isOwner} onReorder={reorderShown}
-                onPhotoResize={isOwner ? resizePhoto : null} />}
+                onPhotoResize={isOwner ? resizePhoto : null}
+                selectedId={isOwner ? selectedId : null}
+                onSelect={isOwner ? setSelectedId : null}
+                onInlineEdit={isOwner ? (a, patch) => saveArticlePatch(
+                  a, patch, '지면 위에서 고친 내용을 저장했어요.') : null} />}
         </div>
+        {selectedArticle && propertyDraft && isOwner && !galleryOpen && (
+          <aside className="template-gallery property-panel no-print" aria-label="기사 속성 패널">
+            <div className="template-gallery-head">
+              <strong>기사 속성</strong>
+              <button type="button" className="template-gallery-close"
+                onClick={() => setSelectedId(null)} aria-label="속성 패널 닫기">닫기</button>
+            </div>
+            <p className="hint">{selectedArticle.title} · {selectedArticle.author} 기자</p>
+            <ArticleDesignControls compact value={propertyDraft}
+              onChange={setPropertyDraft} />
+            {propertyDraft.photo && (
+              <>
+                <div className="row wrap design-row">
+                  <strong>사진 위치</strong>
+                  {[['', '자동'], ['top', '위'], ['left', '왼쪽'], ['right', '오른쪽']]
+                    .map(([v, label]) => (
+                      <button key={label} type="button"
+                        className={(propertyDraft.photoPos || '') === v ? 'primary' : ''}
+                        onClick={() => setPropertyDraft({
+                          ...propertyDraft, photoPos: v || null })}>{label}</button>
+                    ))}
+                </div>
+                <label>사진 크기 {photoSizeOf(propertyDraft, 'general')}%
+                  <input type="range" min={PHOTO_SIZE_MIN} max={PHOTO_SIZE_MAX} step="5"
+                    value={photoSizeOf(propertyDraft, 'general')}
+                    onChange={(e) => setPropertyDraft({
+                      ...propertyDraft, photoSize: Number(e.target.value) })} />
+                </label>
+              </>
+            )}
+            <button type="button" className="primary big" onClick={saveProperty}>
+              속성 저장
+            </button>
+            <ArticleComments roomCode={room.code} articleId={selectedArticle.id}
+              authUser={authUser} showToast={showToast} />
+          </aside>
+        )}
         {galleryOpen && isOwner && (
           <TemplateGallery targetPage={galleryTargetPage} setTargetPage={setGalleryTargetPage}
             pageCount={pageCount} pageLayouts={roomSettingsNow.pageLayouts}
@@ -3891,6 +4578,8 @@ function PublicView({ pubId = '' }) {
           }
           return;
         }
+        updateDoc(doc(db, 'publicIssues', pubId), { views: increment(1) })
+          .catch(() => { /* 규칙 게시 전이면 조회수만 안 오른다 */ });
         const asnap = await getDocs(collection(db, 'publicIssues', pubId, 'articles'));
         const articles = asnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder);
         if (alive) {
@@ -3943,7 +4632,46 @@ function Sheet({
   room, issue, date, size: sizeProp, articles,
   markPending = false, snapshot = null,
   reorderable = false, onReorder = null, onPhotoResize = null,
+  selectedId = null, onSelect = null, onInlineEdit = null,
 }) {
+  const [inlineEdit, setInlineEdit] = useState(null); // {id, field, value}
+  const saveInline = () => {
+    if (!inlineEdit || !onInlineEdit) { setInlineEdit(null); return; }
+    const article = articles.find((a) => a.id === inlineEdit.id);
+    const value = inlineEdit.value.trim();
+    setInlineEdit(null);
+    if (!article || !value || value === textOf(article[inlineEdit.field]).trim()) return;
+    onInlineEdit(article, { [inlineEdit.field]: value.slice(
+      0, inlineEdit.field === 'body' ? 5000 : 200) });
+  };
+  const inlineField = (a, field, className, multiline = false) => {
+    if (inlineEdit?.id === a.id && inlineEdit.field === field) {
+      const common = {
+        className: `inline-edit ${className}`, value: inlineEdit.value, autoFocus: true,
+        onChange: (e) => setInlineEdit({ ...inlineEdit, value: e.target.value }),
+        onBlur: saveInline,
+        onClick: (e) => e.stopPropagation(),
+        onKeyDown: (e) => {
+          if (e.key === 'Escape') setInlineEdit(null);
+          if (e.key === 'Enter' && (!multiline || e.ctrlKey)) {
+            e.preventDefault(); e.currentTarget.blur();
+          }
+        },
+      };
+      return multiline
+        ? <textarea {...common} rows={8} aria-label="본문 바로 편집" />
+        : <input {...common} aria-label="제목 바로 편집" />;
+    }
+    return null;
+  };
+  const articleProps = (a) => (onSelect ? {
+    onClick: (e) => {
+      if (e.target.closest('button,input,textarea,select,a')) return;
+      onSelect(a.id);
+    },
+    title: '클릭하면 기사 속성을 조절할 수 있어요. 제목·본문은 더블클릭해 바로 고쳐요',
+  } : {});
+  const selectedClass = (a) => (selectedId === a.id ? ' selected-article' : '');
   // 드래그 순서 바꾸기(선생님 미리보기 전용): 기사 오른쪽 위 손잡이를
   // 마우스·터치로 끌어 놓을 위치를 표시하고, 놓으면 새 순서 배열을 넘긴다.
   // 자유 고정 배치가 아니라 순서만 바꾸고 쪽 나눔은 자동 재계산된다.
@@ -4080,7 +4808,7 @@ function Sheet({
   const settings = settingsOf(effRoom);
   const en = settings.language === 'en';
   const layout = layoutOf(settings);
-  const pageLayoutsKey = JSON.stringify(settings.pageLayouts);
+  const pageLayoutsKey = JSON.stringify([settings.pageLayouts, settings.elements]);
   const pages = useMemo(
     () => paginateArticles(articles, size, layout),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4101,13 +4829,21 @@ function Sheet({
   const renderArticle = (a, kind, side) => {
     const posOverride = side.template.photoPos || null;
     const pos = photoPosOf(a, kind, posOverride);
+    const ps = photoStyleOf(a);
     return (
     <article key={a.id} data-drag-index={reorderable ? orderIndexOf(a) : undefined}
-      className={`${kind === 'lead' ? 'lead-article' : 'general-article'}${markPending && a.status === 'pending' ? ' pending-article' : ''}${dragClass(a)}`}>
+      {...articleProps(a)}
+      style={{ '--title-scale': titleScaleOf(a) / 100 }}
+      className={`${kind === 'lead' ? 'lead-article' : 'general-article'}${articleSpanOf(a) === 'full' ? ' span-full' : ''}${selectedClass(a)}${markPending && a.status === 'pending' ? ' pending-article' : ''}${dragClass(a)}`}>
       {dragHandle(a)}
       <span className="kicker">{en ? (TYPE_EN[a.type] || a.type) : a.type}</span>
       {pendingBadge(a)}
-      {kind === 'lead' ? <h2>{a.title}</h2> : <h3>{a.title}</h3>}
+      {inlineField(a, 'title', kind === 'lead' ? 'inline-title-lead' : 'inline-title')
+        || (kind === 'lead'
+          ? <h2 onDoubleClick={() => onInlineEdit
+              && setInlineEdit({ id: a.id, field: 'title', value: a.title || '' })}>{a.title}</h2>
+          : <h3 onDoubleClick={() => onInlineEdit
+              && setInlineEdit({ id: a.id, field: 'title', value: a.title || '' })}>{a.title}</h3>)}
       {a.subtitle && <p className={kind === 'lead' ? 'lead-subtitle' : 'subtitle'}>{a.subtitle}</p>}
       <p className="byline">{byline(a.author)}</p>
       {a.photo && (
@@ -4116,7 +4852,13 @@ function Sheet({
             width: `${photoWidthOf(
               resizing?.id === a.id ? { ...a, photoSize: resizing.size } : a, kind, posOverride)}%`,
           }}>
-          <img src={a.photo} alt={a.photoCaption || a.title} />
+          <span className="photo-crop-frame" style={{ borderRadius: ps.radius }}>
+            <img src={a.photo} alt={a.photoCaption || a.title} style={{
+              objectPosition: `${ps.cropX}% ${ps.cropY}%`,
+              transform: `scale(${ps.cropZoom / 100})`,
+              filter: photoFilterCss(ps.filter), borderRadius: ps.radius,
+            }} />
+          </span>
           {a.photoCaption && <figcaption>{a.photoCaption}</figcaption>}
           {resizing?.id === a.id && (
             <span className="photo-resize-badge no-print">{resizing.size}%</span>
@@ -4124,29 +4866,88 @@ function Sheet({
           {photoResizeHandle(a, kind, posOverride)}
         </figure>
       )}
-      {textOf(a.body).split(/\n+/).map((para, i) => (
+      {inlineField(a, 'body', 'inline-body', true)
+        || textOf(a.body).split(/\n+/).map((para, i) => (
         <React.Fragment key={i}>
-          <p className="body-text">{para}</p>
+          <p className="body-text" onDoubleClick={() => onInlineEdit
+            && setInlineEdit({ id: a.id, field: 'body', value: a.body || '' })}>{para}</p>
           {i === 0 && quoteOf(a) && <blockquote className="pull-quote">{quoteOf(a)}</blockquote>}
         </React.Fragment>
-      ))}
+        ))}
     </article>
     );
   };
   // 활동사진 앨범 카드: 사진+제목+설명 중심. 사진이 없으면 본문 앞부분을 보여 준다.
   const renderAlbumCard = (a) => (
     <article key={a.id} data-drag-index={reorderable ? orderIndexOf(a) : undefined}
-      className={`album-card${markPending && a.status === 'pending' ? ' pending-article' : ''}${dragClass(a)}`}>
+      {...articleProps(a)} style={{ '--title-scale': titleScaleOf(a) / 100 }}
+      className={`album-card${selectedClass(a)}${markPending && a.status === 'pending' ? ' pending-article' : ''}${dragClass(a)}`}>
       {dragHandle(a)}
       {pendingBadge(a)}
       {a.photo
-        ? <figure className="album-photo"><img src={a.photo} alt={a.photoCaption || a.title} /></figure>
+        ? (
+          <figure className="album-photo">
+            <span className="photo-crop-frame" style={{ borderRadius: photoStyleOf(a).radius }}>
+              <img src={a.photo} alt={a.photoCaption || a.title} style={{
+                objectPosition: `${photoStyleOf(a).cropX}% ${photoStyleOf(a).cropY}%`,
+                transform: `scale(${photoStyleOf(a).cropZoom / 100})`,
+                filter: photoFilterCss(photoStyleOf(a).filter),
+                borderRadius: photoStyleOf(a).radius,
+              }} />
+            </span>
+          </figure>
+        )
         : <p className="album-excerpt">{textOf(a.body).slice(0, 120)}</p>}
-      <strong>{a.title}</strong>
+      {inlineField(a, 'title', 'inline-title') || (
+        <strong onDoubleClick={() => onInlineEdit
+          && setInlineEdit({ id: a.id, field: 'title', value: a.title || '' })}>{a.title}</strong>
+      )}
       {a.photoCaption && <span className="album-caption">{a.photoCaption}</span>}
       <span className="byline">{byline(a.author)}</span>
     </article>
   );
+
+  const renderElements = (pageIdx) => {
+    const items = (settings.elements || []).filter((e) => e.page === pageIdx);
+    if (items.length === 0) return null;
+    return (
+      <section className="sheet-elements" aria-label="지면 요소">
+        {items.map((el) => {
+          if (el.type === 'divider') return <hr key={el.id} className="sheet-divider" />;
+          if (el.type === 'schedule') {
+            const rows = el.body.split(/\n+/).filter(Boolean).map((line) => {
+              const [when, ...rest] = line.split(/[|:]/);
+              return [when.trim(), rest.join(' ').trim()];
+            });
+            return (
+              <div key={el.id} className="sheet-element schedule">
+                <strong>{el.title || (en ? 'Schedule' : '일정')}</strong>
+                <table><tbody>
+                  {rows.map(([when, what], i) => (
+                    <tr key={i}><th>{when}</th><td>{what}</td></tr>
+                  ))}
+                </tbody></table>
+              </div>
+            );
+          }
+          return (
+            <div key={el.id} className={`sheet-element ${el.type}`}>
+              <strong>{el.title}</strong>
+              {el.body.split(/\n+/).map((line, i) => <p key={i}>{line}</p>)}
+            </div>
+          );
+        })}
+      </section>
+    );
+  };
+  const theme = themeOf(settings.theme);
+  const sheetVars = {
+    '--sheet-bg': theme.bg, '--sheet-ink': theme.ink,
+    '--sheet-accent': theme.accent, '--sheet-muted': theme.muted,
+    '--sheet-rule': theme.rule,
+    '--masthead-scale': settings.mastheadScale / 100,
+    '--masthead-color': settings.mastheadColor || theme.ink,
+  };
 
   return (
     <div className={`issue-sheets${reorderable ? ' reorderable' : ''}`}>
@@ -4154,15 +4955,22 @@ function Sheet({
         const side = layout.sideFor(pageIdx);
         const tpl = side.template;
         return (
-        <div key={pageIdx}
-          className={`sheet ${size.toLowerCase()} style-${tpl.sheetStyle || settings.sheetStyle} ${tpl.colorMode || settings.colorMode} lang-${settings.language} density-${side.density} cols-${side.columns} tpl-${tpl.id} mode-${tpl.mode}`}>
+        <div key={pageIdx} style={sheetVars}
+          className={`sheet ${size.toLowerCase()} style-${tpl.sheetStyle || settings.sheetStyle} ${tpl.colorMode || settings.colorMode} lang-${settings.language} density-${side.density} cols-${side.columns} tpl-${tpl.id} mode-${tpl.mode} theme-${theme.id}`}>
           {pageIdx === 0 ? (
             <header className="masthead">
-              <div className="masthead-meta">
-                <span>{issueLabel}</span><span>{dateLabel}</span>
-                <span>{pageLabel(0)}</span>
-              </div>
-              <h1>{paperName}</h1>
+              {settings.showHeaderFooter && (
+                <div className="masthead-meta">
+                  <span>{issueLabel}</span><span>{dateLabel}</span>
+                  <span>{pageLabel(0)}</span>
+                </div>
+              )}
+              <h1 className={`masthead-font-${settings.mastheadFont}`}>
+                {settings.mastheadLogo && (
+                  <img className="masthead-logo" src={settings.mastheadLogo} alt="" />
+                )}
+                <span>{paperName}</span>
+              </h1>
               {(settings.publisher || settings.editorName) && (
                 <p className="masthead-publisher">
                   {settings.publisher}
@@ -4174,11 +4982,13 @@ function Sheet({
               <div className="masthead-rule" />
             </header>
           ) : (
-            <header className="page-header">
-              <strong>{paperName}</strong>
-              <span>{issueLabel} · {pageLabel(pageIdx)}</span>
-              <span>{dateLabel}</span>
-            </header>
+            settings.showHeaderFooter ? (
+              <header className="page-header">
+                <strong>{paperName}</strong>
+                <span>{issueLabel} · {pageLabel(pageIdx)}</span>
+                <span>{dateLabel}</span>
+              </header>
+            ) : null
           )}
 
           {articles.length === 0 && (
@@ -4186,6 +4996,7 @@ function Sheet({
               {en ? 'No approved articles in this issue yet.' : '이 호에는 승인된 기사가 없어요.'}
             </p>
           )}
+          {renderElements(pageIdx)}
           {page.lead && renderArticle(page.lead, 'lead', side)}
           {page.general.length > 0 && (
             <div className="columns">
@@ -4206,11 +5017,22 @@ function Sheet({
               <div className="shorts-grid">
                 {page.shorts.map((a) => (
                   <article key={a.id} data-drag-index={reorderable ? orderIndexOf(a) : undefined}
-                    className={`${markPending && a.status === 'pending' ? 'pending-article' : ''}${dragClass(a)}`}>
+                    {...articleProps(a)} style={{ '--title-scale': titleScaleOf(a) / 100 }}
+                    className={`${selectedClass(a)}${markPending && a.status === 'pending' ? ' pending-article' : ''}${dragClass(a)}`}>
                     {dragHandle(a)}
                     {pendingBadge(a)}
-                    <strong>{textOf(a.title, en ? 'Untitled' : '제목 없음')}</strong>
-                    <p>{textOf(a.body)}</p>
+                    {inlineField(a, 'title', 'inline-title') || (
+                      <strong onDoubleClick={() => onInlineEdit
+                        && setInlineEdit({ id: a.id, field: 'title', value: a.title || '' })}>
+                        {textOf(a.title, en ? 'Untitled' : '제목 없음')}
+                      </strong>
+                    )}
+                    {inlineField(a, 'body', 'inline-body', true) || (
+                      <p onDoubleClick={() => onInlineEdit
+                        && setInlineEdit({ id: a.id, field: 'body', value: a.body || '' })}>
+                        {textOf(a.body)}
+                      </p>
+                    )}
                     <span className="byline">{byline(textOf(a.author, en ? 'Anonymous' : '이름 없음'))}</span>
                   </article>
                 ))}
@@ -4230,11 +5052,13 @@ function Sheet({
             </section>
           )}
 
+          {settings.showHeaderFooter && (
           <footer className="sheet-footer">
             {en
               ? `${paperName} ${issueLabel} · Published ${dateLabel} · ${pageLabel(pageIdx)}`
               : `${paperName} 제${issue}호 · ${date} 발행 · ${pageLabel(pageIdx)}`}
           </footer>
+          )}
         </div>
         );
       })}

@@ -79,6 +79,39 @@ service cloud.firestore {
     function publicReady(pubId) {
       return publicIssueData(pubId).get('ready', false) == true;
     }
+    // 프로페셔널 편집 디자인 필드(테마·제호·요소·머리글/바닥글).
+    function designFieldsOk(d) {
+      return d.get('theme', 'classic-ink') in ['classic-ink', 'forest', 'ocean',
+            'sunshine', 'plum', 'mono']
+        && d.get('mastheadFont', 'serif') in ['serif', 'sans', 'hand', 'times']
+        && d.get('mastheadScale', 100) is number
+        && d.get('mastheadScale', 100) >= 65
+        && d.get('mastheadScale', 100) <= 150
+        && d.get('mastheadColor', '') is string
+        && d.get('mastheadColor', '').size() <= 7
+        && d.get('mastheadLogo', '') is string
+        && d.get('mastheadLogo', '').size() <= 300000
+        && (d.get('mastheadLogo', '') == ''
+          || d.get('mastheadLogo', '').matches('data:image/.*'))
+        && d.get('showHeaderFooter', true) is bool
+        && d.get('elements', []) is list
+        && d.get('elements', []).size() <= 30;
+    }
+    function articleDesignOk(d) {
+      return (!('titleScale' in d)
+          || (d.titleScale is number && d.titleScale >= 70 && d.titleScale <= 170))
+        && (!('articleSpan' in d) || d.articleSpan in ['auto', 'full'])
+        && (!('photoCropX' in d)
+          || (d.photoCropX is number && d.photoCropX >= 0 && d.photoCropX <= 100))
+        && (!('photoCropY' in d)
+          || (d.photoCropY is number && d.photoCropY >= 0 && d.photoCropY <= 100))
+        && (!('photoCropZoom' in d)
+          || (d.photoCropZoom is number && d.photoCropZoom >= 100 && d.photoCropZoom <= 250))
+        && (!('photoRadius' in d)
+          || (d.photoRadius is number && d.photoRadius >= 0 && d.photoRadius <= 36))
+        && (!('photoFilter' in d)
+          || d.photoFilter in ['none', 'mono', 'sepia', 'vivid']);
+    }
     function validPublicIssue(d) {
       return d.keys().hasOnly([
           'ownerUid', 'issue', 'date', 'name', 'size',
@@ -86,6 +119,8 @@ service cloud.firestore {
           'publisher', 'editorName', 'editorNote',
           'densityFirst', 'columnsFirst', 'densityRest', 'columnsRest',
           'templateFirst', 'templateRest', 'pageLayouts',
+          'theme', 'mastheadFont', 'mastheadScale', 'mastheadColor',
+          'mastheadLogo', 'showHeaderFooter', 'elements', 'views',
           'ready', 'updatedAt'
         ])
         && d.keys().hasAll(['ownerUid', 'issue', 'name', 'ready'])
@@ -114,13 +149,17 @@ service cloud.firestore {
         // 면별 템플릿 배열. 원소 형태는 앱이 정규화하므로 규칙은 목록·길이만 본다.
         && d.get('pageLayouts', []) is list
         && d.get('pageLayouts', []).size() <= 40
+        && designFieldsOk(d)
+        && d.get('views', 0) is int && d.get('views', 0) >= 0
         && d.ready is bool
         && (!('updatedAt' in d) || d.updatedAt is timestamp);
     }
     function validPublicArticle(d) {
       return d.keys().hasOnly([
           'type', 'title', 'subtitle', 'body', 'useQuote', 'quote',
-          'photo', 'photoCaption', 'photoSize', 'photoPos', 'author', 'order'
+          'photo', 'photoCaption', 'photoSize', 'photoPos', 'author', 'order',
+          'titleScale', 'articleSpan', 'photoCropX', 'photoCropY',
+          'photoCropZoom', 'photoRadius', 'photoFilter'
         ])
         && d.keys().hasAll(['type', 'title', 'body', 'author', 'order'])
         && d.type is string && d.type.size() <= 20
@@ -134,6 +173,7 @@ service cloud.firestore {
         && (!('photoSize' in d)
           || (d.photoSize is number && d.photoSize >= 40 && d.photoSize <= 100))
         && (!('photoPos' in d) || d.photoPos in ['top', 'left', 'right'])
+        && articleDesignOk(d)
         && d.author is string && d.author.size() > 0 && d.author.size() <= 50
         && d.order is int && d.order >= 0;
     }
@@ -200,6 +240,7 @@ service cloud.firestore {
         && (!('photoSize' in d)
           || (d.photoSize is number && d.photoSize >= 40 && d.photoSize <= 100))
         && (!('photoPos' in d) || d.photoPos in ['top', 'left', 'right'])
+        && articleDesignOk(d)
         && (!('type' in d) || (d.type is string && d.type.size() <= 20))
         && (!('author' in d) || (d.author is string && d.author.size() <= 50))
         && (!('uid' in d) || (d.uid is string && d.uid.size() <= 128))
@@ -246,6 +287,7 @@ service cloud.firestore {
         // 면별 템플릿 배열(발행 스냅샷 안에도 함께 저장). 원소 형태는 앱이 정규화한다.
         && d.get('pageLayouts', []) is list
         && d.get('pageLayouts', []).size() <= 40
+        && designFieldsOk(d)
         && (!('joinCode' in d)
           || (d.joinCode is string
             && d.joinCode.size() >= 4
@@ -333,6 +375,27 @@ service cloud.firestore {
           && roomData(code).get('acceptingArticles', true) == true
           && validSubmission(code, request.resource.data);
         allow delete: if isOwner(code);
+
+        // 기사별 댓글·교사 메모: 방 주인만 읽고 쓴다.
+        // 학생·학부모 공개본에는 복사하지 않는다.
+        match /comments/{commentId} {
+          allow get, list: if isOwner(code);
+          allow create: if isOwner(code)
+            && request.resource.data.keys().hasOnly(
+                ['body', 'kind', 'authorUid', 'authorName', 'createdAt'])
+            && request.resource.data.keys().hasAll(
+                ['body', 'kind', 'authorUid', 'createdAt'])
+            && request.resource.data.body is string
+            && request.resource.data.body.size() > 0
+            && request.resource.data.body.size() <= 1000
+            && request.resource.data.kind in ['memo', 'comment']
+            && request.resource.data.authorUid == request.auth.uid
+            && request.resource.data.get('authorName', '') is string
+            && request.resource.data.get('authorName', '').size() <= 80
+            && request.resource.data.createdAt == request.time;
+          allow update: if false;
+          allow delete: if isOwner(code);
+        }
       }
     }
 
@@ -352,6 +415,12 @@ service cloud.firestore {
         && resource.data.get('ownerUid', '') == request.auth.uid
         && request.resource.data.ownerUid == resource.data.ownerUid
         && validPublicIssue(request.resource.data);
+      // 학부모 조회수: ready 공개본의 views만 정확히 1 올릴 수 있다.
+      allow update: if pubId.size() == 20
+        && resource.data.get('ready', false) == true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['views'])
+        && request.resource.data.views is int
+        && request.resource.data.views == resource.data.get('views', 0) + 1;
       allow delete: if pubId.size() == 20
         && googleSignedIn()
         && resource.data.get('ownerUid', '') == request.auth.uid;

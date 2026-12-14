@@ -14,6 +14,19 @@ export const parentNoticeText = (room, rec) => {
     + `아래 링크를 누르면 코드 입력 없이 신문을 보실 수 있어요.\n${link}\n`
     + '이전 링크는 더 이상 열리지 않으니 새 링크로 다시 들어와 주세요.';
 };
+function ParentQrImage({ link, label }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    let alive = true;
+    if (!link) { setUrl(''); return; }
+    import('qrcode')
+      .then((m) => m.default.toDataURL(link, { width: 320, margin: 2 }))
+      .then((u) => { if (alive) setUrl(u); })
+      .catch(() => { if (alive) setUrl(''); });
+    return () => { alive = false; };
+  }, [link]);
+  return url ? <img className="parent-qr" src={url} alt={`${label} QR 코드`} /> : null;
+}
 // 발행 직후 학부모 링크 복사 패널(발행한 화면에 그대로 띄운다).
 export function PublishedLinkBox({ room, record, showToast, onClose }) {
   const link = parentLink(record?.pubId);
@@ -27,6 +40,10 @@ export function PublishedLinkBox({ room, record, showToast, onClose }) {
       {link ? (
         <>
           <p className="link-box">{link}</p>
+          <div className="row wrap parent-qr-row">
+            <ParentQrImage link={link} label={`제${record.issue}호 학부모용 링크`} />
+            <span className="hint">QR을 찍으면 바로 열려요 · 조회수 {Number(record.views) || 0}회</span>
+          </div>
           <div className="row wrap">
             <button className="primary"
               onClick={() => copyText(link, `제${record.issue}호 학부모용 링크`, showToast)}>
@@ -86,7 +103,7 @@ export default function PaperList({
   currentCounts, approvedCountOf, isPastEdit, visibleIssue, busy,
   showToast, openIssueEdit, goPreview,
   deletePublishedIssue, setArchive, includeCurrent, setIncludeCurrent,
-  republishPublicIssue, togglePublicVisibility, createPublicLink,
+  republishPublicIssue, togglePublicVisibility, createPublicLink, duplicatePastIssue,
 }) {
   const [paperPrefs, setPaperPrefs] = useState(loadPaperListPrefs);
   const [paperSearch, setPaperSearch] = useState('');
@@ -219,7 +236,7 @@ export default function PaperList({
                     ? currentCounts
                       ? ` · 기사 ${currentCounts.total}건 (승인 ${currentCounts.approved} · 검토 중 ${currentCounts.pending})`
                       : ' · 기사 수 세는 중…'
-                    : ` · 승인 기사 ${approvedCountOf(card.issue)}건`}
+                    : ` · 승인 기사 ${approvedCountOf(card.issue)}건 · 조회수 ${Number(card.views) || 0}회`}
                 </p>
                 <div className="row wrap paper-card-actions"
                   onClick={(e) => e.stopPropagation()}>
@@ -243,6 +260,10 @@ export default function PaperList({
                       <button onClick={() => openIssueEdit(card.issue)}>
                         {editingThis && isPastEdit ? '편집 중' : '편집'}
                       </button>
+                      <button disabled={busy} title="승인 기사와 템플릿·디자인을 현재 호로 복제해요"
+                        onClick={() => duplicatePastIssue?.(card)}>
+                        새 호로 복제
+                      </button>
                       <button className="danger" disabled={busy}
                         onClick={() => deletePublishedIssue(card)}>
                         삭제
@@ -262,6 +283,11 @@ export default function PaperList({
                               <button disabled={busy} onClick={() => togglePublicVisibility(card)}>
                                 공개 중단
                               </button>
+                              <span className="row wrap parent-qr-row">
+                                <ParentQrImage link={parentLink(card.pubId)}
+                                  label={`제${card.issue}호 학부모용 링크`} />
+                                <span className="hint">학부모 링크 QR · 조회수 {Number(card.views) || 0}회</span>
+                              </span>
                             </>
                           ) : isPubId(card.pubId) && card.publicHidden ? (
                             <button className="primary" disabled={busy}

@@ -132,6 +132,75 @@ export const hasManualPhotoSize = (a) => {
 // 머리기사는 위 크게, 일반 기사는 오른쪽 옆 배치다.
 export const PHOTO_POSITIONS = ['top', 'left', 'right'];
 export const hasManualPhotoPos = (a) => PHOTO_POSITIONS.includes(a?.photoPos);
+
+// 기사별 디자인 조절: 제목 크기·단 너비·사진 자르기/모서리/필터.
+// 값이 없으면 기존 지면과 같은 기본값으로 정규화한다.
+const clampNum = (v, min, max, fallback) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+export const titleScaleOf = (a) => Math.round(clampNum(a?.titleScale, 70, 170, 100));
+export const articleSpanOf = (a) => (a?.articleSpan === 'full' ? 'full' : 'auto');
+export const PHOTO_FILTERS = ['none', 'mono', 'sepia', 'vivid'];
+export function photoStyleOf(a) {
+  return {
+    cropX: Math.round(clampNum(a?.photoCropX, 0, 100, 50)),
+    cropY: Math.round(clampNum(a?.photoCropY, 0, 100, 50)),
+    cropZoom: Math.round(clampNum(a?.photoCropZoom, 100, 250, 100)),
+    radius: Math.round(clampNum(a?.photoRadius, 0, 36, 0)),
+    filter: PHOTO_FILTERS.includes(a?.photoFilter) ? a.photoFilter : 'none',
+  };
+}
+export const photoFilterCss = (filter) => ({
+  none: 'none', mono: 'grayscale(1)', sepia: 'sepia(.75) contrast(1.05)',
+  vivid: 'saturate(1.45) contrast(1.08)',
+}[filter] || 'none');
+
+// 신문 전체 디자인: 색상 테마·제호·지면 요소. 발행 스냅샷과 학부모
+// 공개본에도 같은 값을 저장해 지난호 모습이 그대로 유지된다.
+export const THEMES = [
+  { id: 'classic-ink', name: '클래식 잉크', bg: '#ffffff', ink: '#141414', accent: '#b3352b', muted: '#555555', rule: '#141414' },
+  { id: 'forest', name: '숲속 교실', bg: '#f7fbf3', ink: '#17351f', accent: '#2e7d4f', muted: '#55705d', rule: '#2e7d4f' },
+  { id: 'ocean', name: '바다 소식', bg: '#f2f8ff', ink: '#12365e', accent: '#1769aa', muted: '#58748f', rule: '#1769aa' },
+  { id: 'sunshine', name: '햇살 어린이', bg: '#fff8df', ink: '#3b2a12', accent: '#e07a2f', muted: '#7a6547', rule: '#e07a2f' },
+  { id: 'plum', name: '자두빛 특집', bg: '#fff5fa', ink: '#3d1730', accent: '#a63d7c', muted: '#7d5a70', rule: '#a63d7c' },
+  { id: 'mono', name: '흑백 인쇄', bg: '#ffffff', ink: '#111111', accent: '#333333', muted: '#555555', rule: '#111111' },
+];
+export const themeOf = (id) => THEMES.find((t) => t.id === id) || THEMES[0];
+export const MASTHEAD_FONTS = [
+  ['serif', '명조'], ['sans', '고딕'], ['hand', '손글씨'], ['times', '블랙레터'],
+];
+export const ELEMENT_TYPES = [
+  ['notice', '알림 박스'], ['schedule', '일정 표'], ['weather', '날씨 칸'],
+  ['quote', '한마디'], ['divider', '구분선'],
+];
+export function elementsOf(src) {
+  return (Array.isArray(src?.elements) ? src.elements : []).slice(0, 30)
+    .filter((e) => e && typeof e === 'object')
+    .map((e, i) => ({
+      id: String(e.id || `el-${i}`).slice(0, 40),
+      type: ELEMENT_TYPES.some(([k]) => k === e.type) ? e.type : 'notice',
+      title: String(e.title || '').slice(0, 80),
+      body: String(e.body || '').slice(0, 1000),
+      page: Math.min(39, Math.max(0, Math.round(Number(e.page) || 0))),
+      order: Number.isFinite(Number(e.order)) ? Number(e.order) : i * 10,
+    })).sort((a, b) => a.page - b.page || a.order - b.order);
+}
+export function designOf(src) {
+  const color = String(src?.mastheadColor || '');
+  return {
+    theme: themeOf(src?.theme).id,
+    mastheadFont: MASTHEAD_FONTS.some(([k]) => k === src?.mastheadFont)
+      ? src.mastheadFont : 'serif',
+    mastheadScale: Math.round(clampNum(src?.mastheadScale, 65, 150, 100)),
+    mastheadColor: /^#[0-9a-f]{6}$/i.test(color) ? color : '',
+    mastheadLogo: typeof src?.mastheadLogo === 'string'
+      && src.mastheadLogo.startsWith('data:image/')
+      ? src.mastheadLogo.slice(0, 300000) : '',
+    showHeaderFooter: src?.showHeaderFooter !== false,
+    elements: elementsOf(src),
+  };
+}
 export function photoPosOf(a, kind = 'general', override = null) {
   if (hasManualPhotoPos(a)) return a.photoPos;
   if (PHOTO_POSITIONS.includes(override)) return override;
@@ -260,7 +329,7 @@ export function layoutOf(src) {
     columns: entry.columns,
   }));
   const sideFor = (pageIdx) => pages[Math.min(Math.max(0, pageIdx), pages.length - 1)];
-  return { pages, sideFor, first: pages[0], rest: pages[1] || pages[0] };
+  return { pages, sideFor, first: pages[0], rest: pages[1] || pages[0], elements: elementsOf(src) };
 }
 const DENSITY_FACTOR = { roomy: 1.15, normal: 1, compact: 0.87 };
 // 밀도만큼 글자·줄 간격·여백이 커지거나 작아지는 것으로 높이 추정을 바꾼다.
@@ -307,6 +376,10 @@ export function paginateArticles(articles, size, layout = null) {
       photoCaption: String(a.photoCaption || ''),
       photoSize: hasManualPhotoSize(a) ? Math.round(Number(a.photoSize)) : null,
       photoPos: hasManualPhotoPos(a) ? a.photoPos : null,
+      titleScale: titleScaleOf(a), articleSpan: articleSpanOf(a),
+      photoCropX: photoStyleOf(a).cropX, photoCropY: photoStyleOf(a).cropY,
+      photoCropZoom: photoStyleOf(a).cropZoom, photoRadius: photoStyleOf(a).radius,
+      photoFilter: photoStyleOf(a).filter,
     }));
   // 머리기사는 순서의 첫 기사다. 예전에는 사진 있는 기사/가장 긴 기사를
   // 자동으로 골라서, 선생님이 화살표·드래그로 순서를 바꿔도 머리기사가
@@ -331,8 +404,11 @@ export function paginateArticles(articles, size, layout = null) {
     }
     if (kind === 'lead' && tpl.mode === 'leadfull') return spec.pageH; // 한 면 통째로
     // 일반 기사는 단 수만큼 나눠 면을 차지한다(2단이면 1/2, 3단이면 1/3).
-    const divisor = kind === 'general' ? side.columns : kind === 'short' ? 3 : 1;
-    return articleHeight(a, kind, spec, tpl.photoPos || null)
+    const divisor = kind === 'general'
+      ? (articleSpanOf(a) === 'full' ? 1 : side.columns)
+      : kind === 'short' ? 3 : 1;
+    const titleExtra = (titleScaleOf(a) - 100) * (kind === 'lead' ? 0.55 : 0.28);
+    return (articleHeight(a, kind, spec, tpl.photoPos || null) + titleExtra)
       / divisor * (tpl.heightFactor || 1);
   };
   const itemOf = (a, baseKind) => {
@@ -366,8 +442,10 @@ export function paginateArticles(articles, size, layout = null) {
         ...rest.filter((a) => !isShort(a)).map((a) => itemOf(a, 'general')),
         ...rest.filter(isShort).map((a) => itemOf(a, 'short')),
       ];
-  const budget = (pageIdx) => (spec.pageH
-    - (pageIdx === 0 ? spec.masthead : spec.smallHeader) - spec.footer) * 0.94;
+  const budget = (pageIdx) => Math.max(240, (spec.pageH
+    - (pageIdx === 0 ? spec.masthead : spec.smallHeader) - spec.footer) * 0.94
+    - (lay.elements || []).filter((e) => e.page === pageIdx)
+      .reduce((sum, e) => sum + (e.type === 'divider' ? 34 : 118), 0));
   const stripHead = (pageIdx) => 44 * DENSITY_FACTOR[lay.sideFor(pageIdx).density];
   const pages = [];
   let page = { lead: null, general: [], shorts: [], album: [] };
