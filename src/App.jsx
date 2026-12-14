@@ -2177,9 +2177,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     finally { setBusy(false); }
   };
 
-  // 순서 변경은 같은 상태 기사끼리 자리를 바꾼다. 전체 목록에서 이웃과 바꾸면
-  // 승인 기사 사이에 검토 중 기사가 끼어 있을 때 지면 순서가 안 바뀐 것처럼 보인다.
-  // order>=0 규칙에 맞춰 0 미만 값이 생기지 않도록 보정한다(order 0인 옛 기사 포함).
+  // 순서 변경은 같은 상태 기사끼리 자리를 바꾼다(지면 순서는 승인 기사끼리,
+  // 검토 중 목록 순서는 검토 중끼리). 바꾼 뒤에는 보고 있는 호 기사 전체를
+  // 0,10,20…으로 다시 매겨 order 동률(옛 기사 0 등)로 정렬이 흔들리지 않게
+  // 하고, 화면에도 바로 반영한다. 머리기사는 순서의 첫 승인 기사다(lib.js).
   const sameStatus = (a) => visibleArticles.filter((x) => x.status === a.status);
   const canMove = (a, dir) => {
     const same = sameStatus(a);
@@ -2187,25 +2188,25 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   };
   const move = async (a, dir) => {
     const same = sameStatus(a);
-    const other = same[same.findIndex((x) => x.id === a.id) + dir];
+    const idx = same.findIndex((x) => x.id === a.id);
+    const other = same[idx + dir];
     if (!other) return;
+    const nextSame = [...same];
+    [nextSame[idx], nextSame[idx + dir]] = [nextSame[idx + dir], nextSame[idx]];
+    // 같은 상태 기사들의 자리(slot)에 새 순서를 끼워 넣고 전체를 renumber한다.
+    const queue = [...nextSame];
+    const nextAll = visibleArticles.map((x) => (x.status === a.status ? queue.shift() : x));
+    const orderOf = new Map(nextAll.map((x, i) => [x.id, i * 10]));
+    setArticles((prev) => prev
+      .map((x) => (orderOf.has(x.id) ? { ...x, order: orderOf.get(x.id) } : x))
+      .sort(byOrder));
     try {
       const batch = writeBatch(db);
-      const oa = Math.max(0, Number(a.order) || 0);
-      const oo = Math.max(0, Number(other.order) || 0);
-      if (oa === oo) {
-        const candidate = oo + dir * 0.001;
-        if (candidate < 0) {
-          batch.update(artRef(a.id), { order: 0, teacherProof: deleteField() });
-          batch.update(artRef(other.id), { order: oo + 1, teacherProof: deleteField() });
-        } else {
-          batch.update(artRef(a.id), { order: candidate, teacherProof: deleteField() });
-        }
-      } else {
-        batch.update(artRef(a.id), { order: oo, teacherProof: deleteField() });
-        batch.update(artRef(other.id), { order: oa, teacherProof: deleteField() });
+      for (const x of nextAll) {
+        batch.update(artRef(x.id), { order: orderOf.get(x.id), teacherProof: deleteField() });
       }
       await batch.commit();
+      showToast(`'${textOf(a.title, '제목 없음')}' 기사를 ${dir < 0 ? '위로' : '아래로'} 옮겼어요.`);
     } catch (e) { showToast(`순서 변경 실패: ${e.message}`); }
   };
 
@@ -2593,27 +2594,27 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           : { issue: archive, date: room.date, snapshot: null }];
     return (
       <main>
-        <div className="row no-print preview-tools archive-tools">
+        <div className={`row no-print preview-tools archive-tools tools-${String(size).toLowerCase()}`}>
           {archive !== 'all' && (
-            <button onClick={() => openIssueEdit(archive)}>제{archive}호 편집하기</button>
+            <button onClick={() => openIssueEdit(archive)}
+              title={`제${archive}호 기사와 설정을 편집해요`}>편집하기</button>
           )}
-          <label>지면 크기
-            <select value={size} onChange={(e) => setArchiveSize(e.target.value)}>
+          <label>크기
+            <select value={size} onChange={(e) => setArchiveSize(e.target.value)}
+              title="이번 인쇄에만 적용되는 지면 크기예요">
               <option value="A2">A2 대판</option>
-                      <option value="A3">A3 벽신문</option>
+              <option value="A3">A3 벽신문</option>
               <option value="A4">A4</option>
             </select>
           </label>
-          <button className="primary" onClick={() => window.print()}>
-            {archive === 'all' ? '모든 신문 인쇄 · PDF 저장' : `제${archive}호 인쇄 · PDF 저장`}
+          <button className="primary" onClick={() => window.print()}
+            title={archive === 'all'
+              ? `제${sheets[0]?.issue}호부터 ${sheets.length}개 호를 호마다 새 쪽으로 인쇄해요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`
+              : `인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`}>
+            인쇄 · PDF 저장
           </button>
-          <span className="hint">
-            {archive === 'all'
-              ? `제${sheets[0]?.issue}호부터 ${sheets.length}개 호를 순서대로, 호마다 새 쪽으로 인쇄해요. 인쇄 창에서 'PDF로 저장'을 고르세요.`
-              : `인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장'을 고르면 돼요.`}
-            {' '}인쇄 옵션: 배경 그래픽 켜기 / 여백 최소
-          </span>
-          <button className="preview-close" onClick={closeArchive}>닫기</button>
+          <button className="preview-close" onClick={closeArchive}
+            title="신문 목록으로 돌아가요">닫기</button>
         </div>
         <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
         {archiveLoading && <p className="hint no-print">신문을 불러오는 중이에요…</p>}
@@ -3341,11 +3342,32 @@ function Preview({ room, authUser, showToast, onClose }) {
     else window.print();
   };
 
+  // 드래그로 바꾼 순서를 저장한다. 보이는 기사(승인만/검토 중 포함)의
+  // 자리(slot)에 새 순서를 끼워 넣고 호 전체를 0,10,20…으로 renumber해
+  // 숨은 기사(반려·미포함 검토 중)의 상대 위치는 그대로 둔다.
+  const reorderShown = async (nextShown) => {
+    const shownIds = new Set(nextShown.map((a) => a.id));
+    const queue = [...nextShown];
+    const nextAll = (articles || []).map((a) => (shownIds.has(a.id) ? queue.shift() : a));
+    const orderOf = new Map(nextAll.map((a, i) => [a.id, i * 10]));
+    setArticles(nextAll.map((a) => ({ ...a, order: orderOf.get(a.id) })));
+    try {
+      const batch = writeBatch(db);
+      for (const a of nextAll) {
+        batch.update(doc(db, 'rooms', room.code, 'articles', a.id),
+          { order: orderOf.get(a.id), teacherProof: deleteField() });
+      }
+      await batch.commit();
+      showToast('기사 순서를 바꿨어요. 첫 기사가 머리기사예요.');
+    } catch (e) { showToast(`순서 변경 실패: ${e.message}`); }
+  };
+
   return (
     <main>
-      <div className="row no-print preview-tools">
-        <label>이번 인쇄만 지면 크기
-          <select value={size} onChange={(e) => setSize(e.target.value)}>
+      <div className={`row no-print preview-tools tools-${size.toLowerCase()}`}>
+        <label>크기
+          <select value={size} onChange={(e) => setSize(e.target.value)}
+            title="이번 인쇄에만 적용되는 지면 크기예요">
             <option value="A2">A2 대판</option>
             <option value="A3">A3 벽신문</option>
             <option value="A4">A4</option>
@@ -3354,24 +3376,31 @@ function Preview({ room, authUser, showToast, onClose }) {
         {isOwner && (
           <button type="button" role="switch" aria-checked={includePending}
             className={`pending-toggle${includePending ? ' on' : ''}`}
+            title="검토 중 기사를 배지와 흐림으로 구분해 함께 봐요. 인쇄·PDF와 학생용 신문 보기에는 승인 기사만 나가요"
             onClick={() => setIncludePending((v) => !v)}>
-            검토 중 기사 포함{pending.length > 0 ? ` (${pending.length}건)` : ''}
+            검토 중 포함{pending.length > 0 ? ` (${pending.length})` : ''}
           </button>
         )}
-        <button className="primary" onClick={printSheet}>인쇄 · PDF 저장</button>
-        <span className="hint">
-          {showPending
-              ? '검토 중 기사는 배지와 흐림으로 구분해요. 인쇄·PDF와 학생용 신문 보기에는 승인 기사만 나가요.'
-              : `승인된 기사만 보여요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장'을 고르면 돼요.`}
-          {' '}인쇄 옵션: 배경 그래픽 켜기 / 여백 최소
-        </span>
-        {onClose && <button className="preview-close" onClick={onClose}>닫기</button>}
+        <button className="primary" onClick={printSheet}
+          title={`승인 기사만 인쇄해요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`}>
+          인쇄 · PDF 저장
+        </button>
+        {isOwner && shown.length > 1 && (
+          <span className="hint drag-hint" title="기사 오른쪽 위 손잡이를 끌어 순서를 바꾸세요. 첫 기사가 머리기사가 돼요">
+            ⠿ 끌어서 순서 바꾸기
+          </span>
+        )}
+        {onClose && (
+          <button className="preview-close" onClick={onClose}
+            title="열었던 화면으로 돌아가요">닫기</button>
+        )}
       </div>
       <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
       {articles === null
         ? <p className="hint no-print">신문을 불러오는 중이에요…</p>
         : <Sheet room={room} issue={String(room.issue)} date={room.date} size={size}
-            articles={shown} markPending={showPending} />}
+            articles={shown} markPending={showPending}
+            reorderable={isOwner} onReorder={reorderShown} />}
     </main>
   );
 }
@@ -3434,12 +3463,14 @@ function PublicView({ pubId = '' }) {
   const size = sizeOf(pub.size);
   return (
     <main>
-      <div className="row no-print preview-tools">
+      <div className={`row no-print preview-tools tools-${size.toLowerCase()}`}>
         <span className="hint">
-          {pub.name || '우리반 신문'} 제{pub.issue}호 발행신문이에요. 승인된 기사만 보여 줘요.
-          {' '}인쇄 옵션: 배경 그래픽 켜기 / 여백 최소
+          {pub.name || '우리반 신문'} 제{pub.issue}호
         </span>
-        <button className="primary" onClick={() => window.print()}>인쇄 · PDF 저장</button>
+        <button className="primary" onClick={() => window.print()}
+          title={`인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`}>
+          인쇄 · PDF 저장
+        </button>
       </div>
       <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
       <Sheet room={pub} issue={String(pub.issue)} date={pub.date || ''} size={size}
@@ -3455,7 +3486,76 @@ const TYPE_EN = { '학급 소식': 'Class News', '인터뷰': 'Interview', '자�
 function Sheet({
   room, issue, date, size: sizeProp, articles,
   markPending = false, snapshot = null,
+  reorderable = false, onReorder = null,
 }) {
+  // 드래그 순서 바꾸기(선생님 미리보기 전용): 기사 오른쪽 위 손잡이를
+  // 마우스·터치로 끌어 놓을 위치를 표시하고, 놓으면 새 순서 배열을 넘긴다.
+  // 자유 고정 배치가 아니라 순서만 바꾸고 쪽 나눔은 자동 재계산된다.
+  const [drag, setDrag] = useState(null); // {id, from, over, after}
+  const dragRef = useRef(null);
+  const orderIndexOf = (a) => articles.findIndex((x) => x.id === a.id);
+  const finishDrag = (d) => {
+    if (!d || d.over == null || !onReorder) return;
+    let insert = d.over + (d.after ? 1 : 0);
+    if (d.from < insert) insert -= 1;
+    if (insert === d.from) return;
+    const next = [...articles];
+    const [moved] = next.splice(d.from, 1);
+    next.splice(insert, 0, moved);
+    onReorder(next);
+  };
+  const dragHandlers = (a) => {
+    if (!reorderable || !onReorder) return {};
+    const from = orderIndexOf(a);
+    return {
+      onPointerDown: (e) => {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        const d = { id: a.id, from, over: from, after: false };
+        dragRef.current = d; setDrag(d);
+      },
+      onPointerMove: (e) => {
+        const d = dragRef.current;
+        if (!d || d.id !== a.id) return;
+        const el = document.elementFromPoint(e.clientX, e.clientY)
+          ?.closest?.('[data-drag-index]');
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        const cy = rect.top + rect.height / 2;
+        const cx = rect.left + rect.width / 2;
+        // 세로로 충분히 벗어나면 위/아래, 같은 줄(짧은 소식 격자)이면 좌/우.
+        const after = e.clientY > cy + rect.height * 0.25 ? true
+          : e.clientY < cy - rect.height * 0.25 ? false
+            : e.clientX > cx;
+        const next = { ...d, over: Number(el.dataset.dragIndex), after };
+        dragRef.current = next; setDrag(next);
+      },
+      onPointerUp: () => { const d = dragRef.current; dragRef.current = null; setDrag(null); finishDrag(d); },
+      onPointerCancel: () => { dragRef.current = null; setDrag(null); },
+      onKeyDown: (e) => {
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+        e.preventDefault();
+        const to = from + (e.key === 'ArrowUp' ? -1 : 1);
+        if (to < 0 || to >= articles.length) return;
+        const next = [...articles];
+        [next[from], next[to]] = [next[to], next[from]];
+        onReorder(next);
+      },
+    };
+  };
+  const dragClass = (a) => {
+    if (!drag) return '';
+    const idx = orderIndexOf(a);
+    if (drag.id === a.id) return ' drag-source';
+    if (drag.over === idx) return drag.after ? ' drop-after' : ' drop-before';
+    return '';
+  };
+  const dragHandle = (a) => (reorderable && onReorder ? (
+    <button type="button" className="drag-handle no-print"
+      title="끌어서 기사 순서를 바꾸세요 (방향키 ↑↓도 돼요). 첫 기사가 머리기사예요"
+      aria-label={`'${textOf(a.title, '제목 없음')}' 기사 순서 바꾸기 손잡이`}
+      {...dragHandlers(a)}>⠿</button>
+  ) : null);
   // 발행 스냅샷이 있으면 그 호 설정으로, 없으면(현재 호·옛 호) 기자실 설정으로 그린다.
   const snap = snapshot ? snapshotOf(snapshot) : {};
   const effRoom = { ...room, ...snap };
@@ -3478,8 +3578,9 @@ function Sheet({
   const pendingBadge = (a) => (markPending && a.status === 'pending'
     ? <span className="pending-badge no-print">검토 중 · 승인 전</span> : null);
   const renderArticle = (a, kind) => (
-    <article key={a.id}
-      className={`${kind === 'lead' ? 'lead-article' : 'general-article'}${markPending && a.status === 'pending' ? ' pending-article' : ''}`}>
+    <article key={a.id} data-drag-index={reorderable ? orderIndexOf(a) : undefined}
+      className={`${kind === 'lead' ? 'lead-article' : 'general-article'}${markPending && a.status === 'pending' ? ' pending-article' : ''}${dragClass(a)}`}>
+      {dragHandle(a)}
       <span className="kicker">{en ? (TYPE_EN[a.type] || a.type) : a.type}</span>
       {pendingBadge(a)}
       {kind === 'lead' ? <h2>{a.title}</h2> : <h3>{a.title}</h3>}
@@ -3501,7 +3602,7 @@ function Sheet({
   );
 
   return (
-    <div className="issue-sheets">
+    <div className={`issue-sheets${reorderable ? ' reorderable' : ''}`}>
       {pages.map((page, pageIdx) => (
         <div key={pageIdx}
           className={`sheet ${size.toLowerCase()} style-${settings.sheetStyle} ${settings.colorMode} lang-${settings.language}`}>
@@ -3546,8 +3647,9 @@ function Sheet({
               <h3>{en ? 'Briefs' : '짧은 소식'}</h3>
               <div className="shorts-grid">
                 {page.shorts.map((a) => (
-                  <article key={a.id}
-                    className={markPending && a.status === 'pending' ? 'pending-article' : ''}>
+                  <article key={a.id} data-drag-index={reorderable ? orderIndexOf(a) : undefined}
+                    className={`${markPending && a.status === 'pending' ? 'pending-article' : ''}${dragClass(a)}`}>
+                    {dragHandle(a)}
                     {pendingBadge(a)}
                     <strong>{textOf(a.title, en ? 'Untitled' : '제목 없음')}</strong>
                     <p>{textOf(a.body)}</p>

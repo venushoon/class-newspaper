@@ -1901,3 +1901,64 @@ main:not(.card) > .hint { color: rgba(255, 253, 240, .85); }
   /* 모바일은 한 열이라 빈 공간이 과하지 않게 최소 높이 없음 */
   .write-form .step-card { min-height: 0; }
 }
+
+/* 미리보기 도구줄 간략화 (2026-12-14): 버튼을 작게, 지면 너비에 맞춰
+   가운데 정렬하고, 긴 설명은 버튼 title 툴팁으로 옮겼다. */
+.preview-tools {
+  align-items: center; gap: 8px; margin: 0 auto 14px;
+}
+.preview-tools.tools-a2 { max-width: 980px; }
+.preview-tools.tools-a3 { max-width: 860px; }
+.preview-tools.tools-a4 { max-width: 720px; }
+.preview-tools label {
+  display: inline-flex; align-items: center; gap: 8px;
+  flex: 0 0 auto; font-size: 14.5px; font-weight: 700;
+}
+.preview-tools select {
+  height: 40px; min-height: 40px; min-width: 0; margin-top: 0;
+  padding: 0 32px 0 12px; font-size: 14.5px;
+}
+.preview-tools button,
+.preview-tools .primary,
+.preview-tools .pending-toggle,
+.archive-tools > button {
+  height: 40px; min-height: 40px; padding: 0 16px;
+  font-size: 14.5px; line-height: 1.2;
+}
+.preview-tools .hint { flex: 0 1 auto; padding-bottom: 0; font-size: 14px; }
+.preview-tools .drag-hint { margin-left: auto; white-space: nowrap; }
+.preview-tools .preview-close { margin-left: auto; }
+.preview-tools .drag-hint + .preview-close { margin-left: 0; }
+@media (max-width: 640px) {
+  .preview-tools .hint { flex-basis: auto; }
+  .preview-tools .drag-hint { margin-left: 0; }
+}
+
+/* 미리보기 드래그 순서 바꾸기 손잡이·놓을 위치 표시 (화면에서만) */
+.issue-sheets.reorderable .lead-article,
+.issue-sheets.reorderable .general-article,
+.issue-sheets.reorderable .shorts-grid article {
+  position: relative; padding-right: 46px;
+}
+.drag-handle {
+  position: absolute; top: 0; right: 0; z-index: 3;
+  width: 38px; height: 38px; min-height: 38px; padding: 0;
+  display: grid; place-items: center;
+  font-size: 19px; line-height: 1; color: var(--ink);
+  background: var(--pencil); border: 2px solid var(--ink); border-radius: 8px;
+  box-shadow: 2px 2px 0 var(--ink);
+  cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.drag-handle:hover:not(:disabled) { transform: none; box-shadow: 2px 2px 0 var(--ink); }
+.drag-handle:active:not(:disabled) { cursor: grabbing; transform: none; box-shadow: 1px 1px 0 var(--ink); }
+.sheet .drag-source { opacity: .45; outline: 2.5px dashed var(--pen-blue); outline-offset: 3px; }
+.sheet .drop-before { box-shadow: inset 0 4px 0 var(--pen-blue); }
+.sheet .drop-after { box-shadow: inset 0 -4px 0 var(--pen-blue); }
+@media print {
+  .drag-handle { display: none !important; }
+  .issue-sheets.reorderable .lead-article,
+  .issue-sheets.reorderable .general-article,
+  .issue-sheets.reorderable .shorts-grid article { padding-right: 0; }
+  .sheet .drag-source { opacity: 1; outline: none; }
+  .sheet .drop-before, .sheet .drop-after { box-shadow: none; }
+}

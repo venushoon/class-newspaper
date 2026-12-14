@@ -164,11 +164,11 @@ export function paginateArticles(articles, size) {
       photoCaption: String(a.photoCaption || ''),
       photoSize: hasManualPhotoSize(a) ? Math.round(Number(a.photoSize)) : null,
     }));
-  const leadIdx = sorted.findIndex((a) => a.photo) >= 0
-    ? sorted.findIndex((a) => a.photo)
-    : sorted.reduce((best, a, i) => (a.body.length > (sorted[best]?.body.length || 0) ? i : best), 0);
-  const lead = sorted[leadIdx] || null;
-  const rest = sorted.filter((_, i) => i !== leadIdx);
+  // 머리기사는 순서의 첫 기사다. 예전에는 사진 있는 기사/가장 긴 기사를
+  // 자동으로 골라서, 선생님이 화살표·드래그로 순서를 바꿔도 머리기사가
+  // 그대로라 미리보기가 안 바뀐 것처럼 보였다.
+  const lead = sorted[0] || null;
+  const rest = sorted.slice(1);
   const items = [
     ...(lead ? [{ a: lead, kind: 'lead', cost: articleHeight(lead, 'lead', spec) }] : []),
     // 사진 있는 기사는 짧아도 짧은 소식 띠(사진 미표시)로 보내지 않는다.
