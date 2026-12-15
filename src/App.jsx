@@ -2240,6 +2240,10 @@ function ElementPropertyFields({ draft, onChange, onSave, onDelete, busy = false
   const set = (patch) => onChange({ ...draft, ...patch });
   const label = ELEMENT_TYPES.find(([k]) => k === draft.type)?.[1] || '요소';
   const isDivider = draft.type === 'divider';
+  // 직접 고른 색이 있으면 접이식을 열어 둔 채로 시작한다.
+  const [customOpen, setCustomOpen] = useState(
+    () => Boolean(draft.bgColor || draft.borderColor || draft.textColor));
+  const hasCustom = Boolean(draft.bgColor || draft.borderColor || draft.textColor);
   // 지금 색 조합과 같은 스와치만 선택 표시. 직접 고르면 표시가 풀린다.
   const presetOn = (p) => (isDivider
     ? (draft.borderColor || '') === p.borderColor
@@ -2250,29 +2254,40 @@ function ElementPropertyFields({ draft, onChange, onSave, onDelete, busy = false
     ? { borderColor: p.borderColor }
     : { bgColor: p.bgColor, borderColor: p.borderColor, textColor: p.textColor });
   const colorRow = (key, text, fallback) => (
-    <div className="element-color-row" key={key}>
-      <strong>{text}</strong>
+    <div className="ep-row ep-color-row" key={key}>
+      <span className="ep-label">{text}</span>
       <input type="color" aria-label={`${text} 직접 고르기`}
         value={draft[key] || fallback}
         onChange={(e) => set({ [key]: e.target.value })} />
-      <span className="element-color-hex">
+      <span className="ep-value">
         {draft[key] ? draft[key].toUpperCase() : '기본'}
       </span>
       {draft[key] ? (
-        <button type="button" className="element-color-reset"
+        <button type="button" className="ep-reset"
           title={`${text}을(를) 테마 기본색으로 되돌려요`}
           onClick={() => set({ [key]: '' })}>기본으로</button>
       ) : null}
     </div>
   );
+  const segRow = (rowLabel, ariaLabel, options, isOn, onPick) => (
+    <div className="ep-row" role="group" aria-label={ariaLabel}>
+      <span className="ep-label">{rowLabel}</span>
+      <span className="ep-seg">
+        {options.map(([key, text, title]) => (
+          <button key={key || 'default'} type="button"
+            className={isOn(key) ? 'on' : ''} aria-pressed={isOn(key)}
+            title={title} onClick={() => onPick(key)}>{text}</button>
+        ))}
+      </span>
+    </div>
+  );
   return (
     <div className="element-property">
-      <p className="hint">
-        {label} · {draft.page + 1}면 {draft.place === 'bottom' ? '기사 아래' : '기사 위'}.
-        지면에서 제목·내용을 더블클릭해도 바로 고칠 수 있어요.
+      <p className="ep-meta">
+        {label} · {draft.page + 1}면 {draft.place === 'bottom' ? '기사 아래' : '기사 위'}
       </p>
       {draft.type !== 'divider' && (
-        <>
+        <div className="ep-content">
           <label>제목
             <input value={draft.title} maxLength={80} placeholder="요소 제목"
               onChange={(e) => set({ title: e.target.value })} />
@@ -2299,85 +2314,91 @@ function ElementPropertyFields({ draft, onChange, onSave, onDelete, busy = false
               </label>
             </>
           )}
-        </>
+        </div>
       )}
-      <div className="element-style">
-        <div className="element-preset-row" role="group" aria-label="색 조합">
-          <strong>색 조합</strong>
-          {ELEMENT_COLOR_PRESETS.map((p) => (
-            <button key={p.id} type="button"
-              className={`element-swatch${presetOn(p) ? ' on' : ''}`}
-              aria-pressed={presetOn(p)} aria-label={`${p.name} 색 조합`}
-              title={p.id === 'theme' ? '테마 기본색' : `${p.name} 색 조합`}
-              style={p.id === 'theme' ? undefined : {
-                background: p.bgColor, borderColor: p.borderColor,
-              }}
-              onClick={() => applyPreset(p)}>
-              {p.id === 'theme'
-                ? <span className="element-swatch-theme">기본</span>
-                : <span style={{ background: p.textColor }} />}
-            </button>
-          ))}
+      <div className="ep-group">
+        <div className="ep-row" role="group" aria-label="색 조합">
+          <span className="ep-label">색</span>
+          <span className="ep-swatches">
+            {ELEMENT_COLOR_PRESETS.map((p) => (
+              <button key={p.id} type="button"
+                className={`element-swatch${presetOn(p) ? ' on' : ''}`}
+                aria-pressed={presetOn(p)} aria-label={`${p.name} 색 조합`}
+                title={p.id === 'theme' ? '테마 기본색' : `${p.name} 색 조합`}
+                style={p.id === 'theme' ? undefined : {
+                  background: p.bgColor, borderColor: p.borderColor,
+                }}
+                onClick={() => applyPreset(p)}>
+                {p.id === 'theme'
+                  ? <span className="element-swatch-theme">기본</span>
+                  : <span style={{ background: p.textColor }} />}
+              </button>
+            ))}
+          </span>
         </div>
-        {!isDivider && colorRow('bgColor', '배경', '#ffffff')}
-        {colorRow('borderColor', isDivider ? '선 색' : '테두리', '#141414')}
-        {!isDivider && colorRow('textColor', '글자', '#141414')}
-        <div className="element-span-row" role="group" aria-label="테두리 모양">
-          <strong>{isDivider ? '선 모양' : '테두리'}</strong>
-          {ELEMENT_BORDER_STYLES.map(([key, text]) => (
-            <button key={key || 'default'} type="button"
-              className={(draft.borderStyle || '') === key ? 'on' : ''}
-              aria-pressed={(draft.borderStyle || '') === key}
-              title={key === '' ? '기본 모양으로 둬요' : `테두리를 ${text}으로 해요`}
-              onClick={() => set({ borderStyle: key })}>{text}</button>
-          ))}
-        </div>
+        <details className="ep-custom" open={customOpen}
+          onToggle={(e) => setCustomOpen(e.currentTarget.open)}>
+          <summary>
+            직접 고르기{hasCustom && !customOpen ? ' · 적용 중' : ''}
+          </summary>
+          <div className="ep-custom-body">
+            {!isDivider && colorRow('bgColor', '배경', '#ffffff')}
+            {colorRow('borderColor', isDivider ? '선 색' : '테두리', '#141414')}
+            {!isDivider && colorRow('textColor', '글자', '#141414')}
+          </div>
+        </details>
+        {segRow(isDivider ? '선 모양' : '테두리', '테두리 모양',
+          ELEMENT_BORDER_STYLES.map(([key, text]) => [key, text,
+            key === '' ? '기본 모양으로 둬요' : `테두리를 ${text}으로 해요`]),
+          (key) => (draft.borderStyle || '') === key,
+          (key) => set({ borderStyle: key }))}
         {!isDivider && (
-          <div className="element-radius-row">
-            <strong>둥근 정도</strong>
+          <div className="ep-row">
+            <span className="ep-label">모서리</span>
             <input type="range" min="0" max="28" step="1"
               aria-label="모서리 둥근 정도"
               value={draft.radius ?? 10}
               onChange={(e) => set({ radius: Number(e.target.value) })} />
-            <span className="element-color-hex">
+            <span className="ep-value">
               {draft.radius == null ? '기본' : `${draft.radius}px`}
             </span>
             {draft.radius != null ? (
-              <button type="button" className="element-color-reset"
-                title="둥근 정도를 기본으로 되돌려요"
+              <button type="button" className="ep-reset"
+                title="모서리 둥근 정도를 기본으로 되돌려요"
                 onClick={() => set({ radius: null })}>기본으로</button>
             ) : null}
           </div>
         )}
       </div>
-      <div className="element-span-row" role="group" aria-label="요소 너비">
-        <strong>너비</strong>
-        {ELEMENT_SPANS.map(([key, text]) => (
-          <button key={key} type="button"
-            className={!draft.widthPct && draft.span === key ? 'on' : ''}
-            aria-pressed={!draft.widthPct && draft.span === key}
-            title={`${text} 너비로 맞춰요`}
-            onClick={() => set({ span: key, widthPct: null })}>{text}</button>
-        ))}
-        {draft.widthPct
-          ? <span className="element-width-pct">직접 조절 {draft.widthPct}%</span> : null}
-      </div>
-      <div className="element-span-row" role="group" aria-label="요소 위치">
-        <strong>위치</strong>
-        {[['top', '기사 위'], ['bottom', '기사 아래']].map(([key, text]) => (
-          <button key={key} type="button"
-            className={(draft.place || 'top') === key ? 'on' : ''}
-            aria-pressed={(draft.place || 'top') === key}
-            title={`요소를 ${text}에 놓아요`}
-            onClick={() => set({ place: key })}>{text}</button>
-        ))}
-        <label className="element-page-label">면
-          <input type="number" min="1" max="40" value={draft.page + 1}
-            aria-label="요소가 실릴 면"
-            onChange={(e) => set({
-              page: Math.min(39, Math.max(0, Number(e.target.value || 1) - 1)),
-            })} />
-        </label>
+      <div className="ep-group">
+        {segRow('너비', '요소 너비',
+          ELEMENT_SPANS.map(([key, text]) => [key, text, `${text} 너비로 맞춰요`]),
+          (key) => !draft.widthPct && draft.span === key,
+          (key) => set({ span: key, widthPct: null }))}
+        {draft.widthPct ? (
+          <p className="ep-note">꼭지점으로 직접 조절한 너비 {draft.widthPct}%예요.
+            단 버튼을 누르면 단 너비로 돌아가요.</p>
+        ) : null}
+        <div className="ep-row" role="group" aria-label="요소 위치">
+          <span className="ep-label">위치</span>
+          <span className="ep-seg">
+            {[['top', '기사 위'], ['bottom', '기사 아래']].map(([key, text]) => (
+              <button key={key} type="button"
+                className={(draft.place || 'top') === key ? 'on' : ''}
+                aria-pressed={(draft.place || 'top') === key}
+                title={`요소를 ${text}에 놓아요`}
+                onClick={() => set({ place: key })}>{text}</button>
+            ))}
+          </span>
+          <label className="ep-page">
+            <input type="number" min="1" max="40" value={draft.page + 1}
+              aria-label="요소가 실릴 면"
+              onChange={(e) => set({
+                page: Math.min(39, Math.max(0, Number(e.target.value || 1) - 1)),
+              })} />
+            <span>면</span>
+          </label>
+        </div>
       </div>
       <div className="element-property-actions">
         <button type="button" className="primary big" disabled={busy} onClick={onSave}>
