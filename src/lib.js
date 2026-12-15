@@ -108,17 +108,35 @@ ${body}`;
 // 실제 인쇄 면(A3/A4, 여백 10mm) 높이를 기준으로 기사 높이를 추정한다.
 // 머리기사는 전체 너비, 일반 기사는 2단, 짧은 소식은 3단으로 흐르므로
 // 일반 기사는 높이의 1/2, 짧은 소식은 1/3만큼 면을 차지하는 것으로 본다.
+// 지면 크기별 기준값. 인쇄 여백 10mm를 뺀 실제 면 높이·너비(px)와
+// CSS 지면 글자 크기를 맞춘다. A4는 전문 신문 본문 9pt(12px)·행간
+// 1.55로 촘촘하게, A3 벽신문은 멀리서 읽도록 15px·행간 1.8을 유지하고,
+// A2는 16px·행간 1.75로 비례를 맞춘다. 밀도별 글자·행간·제목 크기는
+// index.css의 density 규칙과 같은 값을 쓴다.
 const PAGE_SPEC = {
-  // A2는 대판 비율로 짜서 한 면에 기사가 더 많이 들어간다.
-  A2: { pageH: 2138, masthead: 235, smallHeader: 88, footer: 60, lh: 29,
-        leadCpl: 92, genCpl: 45, shortCpl: 29, leadTitleCpl: 36, genTitleCpl: 22, shortTitleCpl: 19,
-        leadPhoto: 460, genPhoto: 370 },
-  A3: { pageH: 1512, masthead: 175, smallHeader: 66, footer: 46, lh: 27,
-        leadCpl: 66, genCpl: 32, shortCpl: 21, leadTitleCpl: 26, genTitleCpl: 16, shortTitleCpl: 14,
-        leadPhoto: 330, genPhoto: 270 },
-  A4: { pageH: 1047, masthead: 145, smallHeader: 60, footer: 42, lh: 24.5,
-        leadCpl: 50, genCpl: 24, shortCpl: 16, leadTitleCpl: 20, genTitleCpl: 13, shortTitleCpl: 11,
-        leadPhoto: 260, genPhoto: 210 },
+  A2: { pageH: 2138, contentW: 1512, masthead: 235, smallHeader: 88, footer: 60,
+        leadPhoto: 460, genPhoto: 370, albumTextH: 100 },
+  A3: { pageH: 1512, contentW: 1047, masthead: 175, smallHeader: 66, footer: 46,
+        leadPhoto: 330, genPhoto: 270, albumTextH: 92 },
+  A4: { pageH: 1047, contentW: 718, masthead: 128, smallHeader: 50, footer: 38,
+        leadPhoto: 240, genPhoto: 195, albumTextH: 78 },
+};
+const DENSITY_SPEC = {
+  A2: {
+    roomy: { font: 17.5, lh: 33.3, leadTitle: 46, genTitle: 26 },
+    normal: { font: 16, lh: 28, leadTitle: 42, genTitle: 24 },
+    compact: { font: 14.5, lh: 22.5, leadTitle: 37, genTitle: 21 },
+  },
+  A3: {
+    roomy: { font: 16.5, lh: 32.2, leadTitle: 40, genTitle: 24 },
+    normal: { font: 15, lh: 27, leadTitle: 36, genTitle: 22 },
+    compact: { font: 13.5, lh: 21.6, leadTitle: 32, genTitle: 19 },
+  },
+  A4: {
+    roomy: { font: 13.5, lh: 23.6, leadTitle: 33, genTitle: 20 },
+    normal: { font: 12, lh: 18.6, leadTitle: 30, genTitle: 18 },
+    compact: { font: 11.5, lh: 16.7, leadTitle: 27, genTitle: 16.5 },
+  },
 };
 const linesOf = (text, cpl) => String(text || '').split(/\n+/)
   .reduce((n, p) => n + Math.max(1, Math.ceil(p.length / cpl)), 0);
@@ -318,7 +336,7 @@ export function photoWidthOf(a, kind = 'general', override = null) {
 function bodyPhotoHeight(a, kind, spec, posOverride = null) {
   const cpl = kind === 'lead' ? spec.leadCpl : spec.genCpl;
   const photoFull = kind === 'lead' ? spec.leadPhoto : spec.genPhoto;
-  const captionH = a.photoCaption ? (kind === 'lead' ? 26 : 24) : 0;
+  const captionH = a.photoCaption ? spec.font * 1.7 : 0;
   const textH = linesOf(a.body, cpl) * spec.lh;
   if (!a.photo) return textH;
   if (photoPosOf(a, kind, posOverride) === 'top') {
@@ -337,18 +355,20 @@ function bodyPhotoHeight(a, kind, spec, posOverride = null) {
 }
 
 function articleHeight(a, kind, spec, posOverride = null) {
+  // 제목·부제·기자줄·인용구·여백 몫은 글자 크기에 비례해 잡는다.
+  const u = spec.font / 15;
   if (kind === 'lead') {
-    return 26 + linesOf(a.title, spec.leadTitleCpl) * 45
-      + (a.subtitle ? 30 : 0) + 28
-      + bodyPhotoHeight(a, 'lead', spec, posOverride) + 96; // 인용구 포함
+    return 26 * u + linesOf(a.title, spec.leadTitleCpl) * spec.leadTitle * 1.25
+      + (a.subtitle ? 30 * u : 0) + 28 * u
+      + bodyPhotoHeight(a, 'lead', spec, posOverride) + 84 * u; // 인용구 포함
   }
   if (kind === 'general') {
-    return 26 + linesOf(a.title, spec.genTitleCpl) * 29
-      + (a.subtitle ? 26 : 0) + 26
-      + bodyPhotoHeight(a, 'general', spec, posOverride) + 78; // 인용구 포함
+    return 24 * u + linesOf(a.title, spec.genTitleCpl) * spec.genTitle * 1.3
+      + (a.subtitle ? 24 * u : 0) + 24 * u
+      + bodyPhotoHeight(a, 'general', spec, posOverride) + 68 * u; // 인용구 포함
   }
-  return linesOf(a.title, spec.shortTitleCpl) * 22
-    + linesOf(a.body, spec.shortCpl) * spec.lh + 30;
+  return linesOf(a.title, spec.shortTitleCpl) * spec.font * 1.45
+    + linesOf(a.body, spec.shortCpl) * spec.lh * 0.94 + 28 * u;
 }
 
 // 지면 레이아웃: 밀도(여유/보통/촘촘)와 일반 기사 단 수(2/3)를
@@ -419,6 +439,15 @@ export function pageLayoutsOf(src) {
     }
     return layouts;
   }
+  // 저장된 레이아웃 설정이 전혀 없는 A4는 기본을 3단 뉴스(news3)로
+  // 시작한다. 저장된 템플릿·밀도·단 수가 있으면 그대로 존중한다.
+  const hasSavedLayout = ['templateFirst', 'templateRest', 'densityFirst',
+    'densityRest', 'columnsFirst', 'columnsRest']
+    .some((key) => src?.[key] != null && src?.[key] !== '');
+  if (!hasSavedLayout && src?.size === 'A4') {
+    return [sanitizePageLayout({ template: 'news3' }),
+      sanitizePageLayout({ template: 'news3' })];
+  }
   return [
     sanitizePageLayout({
       template: src?.templateFirst, density: src?.densityFirst, columns: src?.columnsFirst,
@@ -460,21 +489,27 @@ export function layoutOf(src) {
     hasEditorSign: Boolean(src?.publisher || src?.editorName),
   };
 }
-const DENSITY_FACTOR = { roomy: 1.15, normal: 1, compact: 0.87 };
-// 밀도만큼 글자·줄 간격·여백이 커지거나 작아지는 것으로 높이 추정을 바꾼다.
-// 사진 높이는 너비 % 기준이라 그대로 둔다.
-function specFor(size, density) {
-  const base = PAGE_SPEC[size] || PAGE_SPEC.A3;
-  const f = DENSITY_FACTOR[densityOf(density)];
-  if (f === 1) return base;
+// 크기·밀도·단 수로 그 면의 글자 기준을 만든다. 단이 좁아질수록
+// 한 줄 글자 수(cpl)가 줄어 줄 수가 늘어나므로, 일반 기사 높이는
+// 실제 단 너비로 계산해야 3단에서 면이 넘치지 않는다.
+function specFor(size, density, columns = 2) {
+  const key = PAGE_SPEC[size] ? size : 'A3';
+  const base = PAGE_SPEC[key];
+  const d = DENSITY_SPEC[key][densityOf(density)];
+  const cols = [1, 2, 3].includes(Number(columns)) ? Number(columns) : 2;
+  const gap = key === 'A4' ? (cols === 3 ? 18 : 20)
+    : key === 'A2' ? (cols === 3 ? 28 : 34) : (cols === 3 ? 24 : 30);
+  const colW = (base.contentW - (cols - 1) * gap) / cols;
+  const shortColW = (base.contentW - 2 * gap) / 3;
+  const cplOf = (w, font) => Math.max(6, Math.floor((w / font) * 0.94));
   return {
-    ...base, lh: base.lh * f,
-    leadCpl: Math.max(10, Math.round(base.leadCpl / f)),
-    genCpl: Math.max(8, Math.round(base.genCpl / f)),
-    shortCpl: Math.max(8, Math.round(base.shortCpl / f)),
-    leadTitleCpl: Math.max(8, Math.round(base.leadTitleCpl / f)),
-    genTitleCpl: Math.max(6, Math.round(base.genTitleCpl / f)),
-    shortTitleCpl: Math.max(6, Math.round(base.shortTitleCpl / f)),
+    ...base, ...d, columns: cols,
+    leadCpl: cplOf(base.contentW, d.font),
+    genCpl: cplOf(colW, d.font),
+    shortCpl: cplOf(shortColW, d.font),
+    leadTitleCpl: cplOf(base.contentW, d.leadTitle),
+    genTitleCpl: cplOf(colW, d.genTitle),
+    shortTitleCpl: cplOf(shortColW, d.font * 1.05),
   };
 }
 
@@ -486,9 +521,12 @@ export function paginateArticles(articles, size, layout = null) {
   const spec = PAGE_SPEC[size] || PAGE_SPEC.A3;
   const specCache = new Map();
   const specForPage = (pageIdx) => {
-    const density = lay.sideFor(pageIdx).density;
-    if (!specCache.has(density)) specCache.set(density, specFor(size, density));
-    return specCache.get(density);
+    const side = lay.sideFor(pageIdx);
+    const cacheKey = `${side.density}-${side.columns}`;
+    if (!specCache.has(cacheKey)) {
+      specCache.set(cacheKey, specFor(size, side.density, side.columns));
+    }
+    return specCache.get(cacheKey);
   };
   // 본문·표제가 비어 있는 옛/깨진 기사 문서가 섞여도 지면이 통째로
   // 죽지 않게 문자열로 정규화한다.
@@ -528,7 +566,7 @@ export function paginateArticles(articles, size, layout = null) {
   const costFor = (a, kind, side, spec) => {
     const tpl = side.template;
     if (kind === 'album') {
-      const cell = a.photo ? spec.genPhoto * 0.62 + 92 : 200;
+      const cell = a.photo ? spec.genPhoto * 0.62 + spec.albumTextH : spec.albumTextH * 2.2;
       return cell / (tpl.gridCols || 3);
     }
     if (kind === 'lead' && tpl.mode === 'leadfull') return spec.pageH; // 한 면 통째로
@@ -574,31 +612,34 @@ export function paginateArticles(articles, size, layout = null) {
   // 지면 요소 높이 추정: 일정 표는 줄 수만큼, 알림·날씨·한마디·퀴즈는
   // 제목+본문 줄 수만큼 차지한다. 너비가 좁을수록 한 줄 글자 수가 줄어
   // 높이가 늘어나므로 단 너비(span·widthPct)를 반영한다.
-  const elementHeight = (e, columns) => {
-    if (e.type === 'divider') return 34;
+  const elementHeight = (e, columns, spec) => {
+    const u = spec.font / 15;
+    if (e.type === 'divider') return 30 * u + 6;
     const frac = elementWidthPct(e, columns) / 100;
-    const cpl = Math.max(12, Math.round(42 * frac));
+    const cpl = Math.max(10, Math.round((spec.contentW * frac) / spec.font * 0.88));
     if (e.type === 'schedule') {
       const rows = String(e.body || '').split(/\n+/).filter(Boolean);
       const rowH = rows.reduce((sum, line) => {
         const what = line.split(/[|:]/).slice(1).join(' ');
-        return sum + Math.max(1, linesOf(what, Math.max(8, Math.round(cpl * 0.7)))) * 32;
+        return sum + Math.max(1, linesOf(what, Math.max(8, Math.round(cpl * 0.7))))
+          * spec.lh * 1.15;
       }, 0);
-      return 44 + Math.max(32, rowH) + 18;
+      return 40 * u + Math.max(spec.lh * 1.15, rowH) + 16 * u;
     }
     if (e.type === 'quiz') {
       const choicesH = String(e.choices || '').split(/\n+/).filter(Boolean)
-        .reduce((sum, c) => sum + linesOf(c, cpl) * 24, 0);
-      return 40 + linesOf(e.body, cpl) * 25 + choicesH
-        + (e.answer ? 24 : 0) + 20;
+        .reduce((sum, c) => sum + linesOf(c, cpl) * spec.lh * 0.92, 0);
+      return 38 * u + linesOf(e.body, cpl) * spec.lh * 0.96 + choicesH
+        + (e.answer ? 22 * u : 0) + 18 * u;
     }
-    return 40 + linesOf(e.body, cpl) * 25 + 20;
+    return 38 * u + linesOf(e.body, cpl) * spec.lh * 0.96 + 18 * u;
   };
   // 요소는 flex 줄바꿈으로 깔린다: 너비 합이 100%를 넘으면 다음 줄로
   // 내려가고, 줄 높이는 그 줄에서 가장 높은 요소 기준이다. 1단 요소
   // 둘은 나란히 앉아 한 줄 높이만 차지한다.
   const elementsHeight = (pageIdx) => {
     const columns = lay.sideFor(pageIdx).columns;
+    const spec = specForPage(pageIdx);
     const items = (lay.elements || []).filter((e) => e.page === pageIdx);
     if (items.length === 0) return 0;
     // 기사 위(top)와 아래(bottom)는 따로 flex 줄바꿈되므로 그룹별로 센다.
@@ -614,7 +655,7 @@ export function paginateArticles(articles, size, layout = null) {
           total += rowH; rows += 1; rowW = 0; rowH = 0;
         }
         rowW += w;
-        rowH = Math.max(rowH, elementHeight(e, columns));
+        rowH = Math.max(rowH, elementHeight(e, columns, spec));
       });
       sum += total + rowH + rows * 12 + 18;
     }
@@ -623,7 +664,7 @@ export function paginateArticles(articles, size, layout = null) {
   const budget = (pageIdx) => Math.max(240, (spec.pageH
     - (pageIdx === 0 ? spec.masthead : spec.smallHeader) - spec.footer) * 0.94
     - elementsHeight(pageIdx));
-  const stripHead = (pageIdx) => 44 * DENSITY_FACTOR[lay.sideFor(pageIdx).density];
+  const stripHead = (pageIdx) => 44 * (specForPage(pageIdx).font / 15);
   const pages = [];
   let page = { lead: null, general: [], shorts: [], album: [] };
   let used = 0;
@@ -658,10 +699,11 @@ export function paginateArticles(articles, size, layout = null) {
   // 새 면으로 넘겨, 인쇄 때 마지막 면이 넘쳐 한 장이 더 나오지 않게 한다.
   if (lay.editorNote) {
     const noteSpec = specForPage(pages.length);
-    const noteH = 48
+    const noteH = 44 * (noteSpec.font / 15)
       + linesOf(lay.editorNote, Math.max(16, Math.round(noteSpec.leadCpl * 0.82)))
         * noteSpec.lh
-      + (lay.hasEditorSign ? 30 : 0) + 24;
+      + (lay.hasEditorSign ? 28 * (noteSpec.font / 15) : 0)
+      + 22 * (noteSpec.font / 15);
     if (hasContentOf(page) && used + noteH > budget(pages.length)) {
       pushPage();
       page.editorNoteOnly = true; // 기사 없이 편집장의 말만 있는 마지막 면

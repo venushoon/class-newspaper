@@ -159,3 +159,37 @@ test('면별 배열이 1개만 저장돼 있어도 1면 템플릿이 전 면에 
   assert.deepEqual([0, 1, 2].map((i) => lay.sideFor(i).template.id),
     ['modern', 'kids', 'kids']);
 });
+
+test('A4 기본 레이아웃은 3단 뉴스이고 저장된 설정은 존중한다', () => {
+  // 저장된 레이아웃이 없는 A4 기자실은 3단으로 시작한다.
+  assert.deepEqual(pageLayoutsOf({ size: 'A4' }).map((e) => [e.template, e.columns]),
+    [['news3', 3], ['news3', 3]]);
+  // 저장된 템플릿이 있으면 기본값으로 덮지 않는다.
+  assert.deepEqual(
+    pageLayoutsOf({ size: 'A4', templateFirst: 'classic', templateRest: 'classic' })
+      .map((e) => [e.template, e.columns]),
+    [['classic', 2], ['classic', 2]]);
+  // A3 벽신문 기본은 기존 정통 신문 2단 유지.
+  assert.deepEqual(pageLayoutsOf({ size: 'A3' }).map((e) => [e.template, e.columns]),
+    [['classic', 2], ['classic', 2]]);
+});
+
+test('A4 밀도 조정으로 300자 기사 12개가 3면에 들어가고 밀도 순서가 맞다', () => {
+  const articles = Array.from({ length: 12 }, (_, i) => article(i + 1, 300));
+  const pagesOf = (density, columns = 3) => paginateArticles(articles, 'A4',
+    layoutOf({
+      pageLayouts: [
+        { template: 'news3', density, columns },
+        { template: 'news3', density, columns },
+      ],
+    })).length;
+  assert.ok(pagesOf('normal') <= 3, `A4 보통 ${pagesOf('normal')}면`);
+  assert.ok(pagesOf('compact') <= pagesOf('normal'));
+  assert.ok(pagesOf('normal') <= pagesOf('roomy'));
+  // 단이 좁아지면 줄 수가 늘어나는 몫이 비용에 반영된다:
+  // 3단이 2단보다 비현실적으로 적게 나오지 않는다.
+  assert.ok(pagesOf('normal', 3) >= pagesOf('normal', 2) - 1);
+  // A3 벽신문 보통 밀도는 기존처럼 300자 12개가 3면 안팎이다.
+  const a3 = paginateArticles(articles, 'A3', layoutOf({ size: 'A3' }));
+  assert.ok(a3.length <= 3, `A3 보통 ${a3.length}면`);
+});

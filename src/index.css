@@ -237,16 +237,23 @@ textarea { line-height: 1.65; resize: vertical; }
   background: #fff; margin: 0 auto; padding: 30px 36px; color: #141414;
   box-shadow: 8px 10px 0 rgba(0, 0, 0, .30);
   font-family: var(--serif);
+  /* 제목 크기는 크기·밀도마다 변수로 정하고 기사별 제목 배율과 곱한다.
+     lib.js DENSITY_SPEC과 같은 값이다. */
+  --masthead-title: 56px; --lead-title: 36px; --gen-title: 22px;
 }
 .sheet.a3 { max-width: 860px; font-size: 15px; }
-.sheet.a4 { max-width: 720px; font-size: 13.5px; }
+/* A4는 전문 신문 본문 9pt(12px) 기준. 행간·여백·제목은 아래
+   크기별 밀도 절에서 함께 줄인다. */
+.sheet.a4 {
+  max-width: 720px; font-size: 12px; padding: 24px 28px;
+  --masthead-title: 36px; --lead-title: 30px; --gen-title: 18px;
+}
 .masthead { text-align: center; }
 .masthead-meta {
   display: flex; justify-content: space-between; font-size: 12.5px; color: #333;
   border-top: 4px solid #141414; padding-top: 7px; font-family: var(--body);
 }
-.masthead h1 { font-size: 56px; font-weight: 900; margin: 10px 0; letter-spacing: 6px; }
-.sheet.a4 .masthead h1 { font-size: 42px; }
+.masthead h1 { font-size: var(--masthead-title); font-weight: 900; margin: 10px 0; letter-spacing: 6px; }
 .masthead-rule { border-top: 1.5px solid #141414; border-bottom: 4px double #141414; height: 6px; margin-bottom: 20px; }
 .kicker {
   display: inline-block; font-family: var(--body); font-size: 12.5px; font-weight: 700;
@@ -840,9 +847,11 @@ button.big { white-space: normal; line-height: 1.3; overflow-wrap: break-word; }
 /* ============================================================
    지면 스타일 · 컬러/흑백 · 언어 · A2
    ============================================================ */
-.sheet.a2 { max-width: 980px; font-size: 16px; min-height: 1380px; }
-.sheet.a2 .masthead h1 { font-size: 68px; }
-.sheet.a2 .lead-article h2 { font-size: 42px; }
+.sheet.a2 {
+  max-width: 980px; font-size: 16px; min-height: 1380px;
+  --masthead-title: 68px; --lead-title: 42px; --gen-title: 24px;
+}
+.sheet.a2 .body-text { line-height: 1.75; }
 .masthead-publisher {
   margin: 0 0 10px; font-family: var(--body); font-size: 13.5px; color: #333;
   overflow-wrap: break-word;
@@ -873,28 +882,44 @@ button.big { white-space: normal; line-height: 1.3; overflow-wrap: break-word; }
 /* 지면 레이아웃: 밀도(여유/보통/촘촘)와 일반 기사 단 수. 면마다 클래스가
    붙어 1면과 2면 이후를 따로 정할 수 있다. 보통·2단은 기존 지면과 같다. */
 .sheet.cols-3 .columns { columns: 3; column-gap: 24px; }
-.sheet.density-roomy { font-size: 16.5px; }
-.sheet.a4.density-roomy { font-size: 15px; }
-.sheet.a2.density-roomy { font-size: 17.5px; }
+/* 밀도: 여유는 글자·행간을 키우고 촘촘은 줄인다. A3 벽신문 보통은
+   멀리서 읽는 15px·행간 1.8을 유지하고, A4 보통은 12px·행간 1.55다. */
+.sheet.density-roomy {
+  font-size: 16.5px; --lead-title: 40px; --gen-title: 24px;
+}
+.sheet.a4.density-roomy {
+  font-size: 13.5px; --lead-title: 33px; --gen-title: 20px;
+}
+.sheet.a2.density-roomy {
+  font-size: 17.5px; --lead-title: 46px; --gen-title: 26px;
+}
 .sheet.density-roomy .body-text { line-height: 1.95; margin: 10px 0; }
+.sheet.a4.density-roomy .body-text { line-height: 1.75; }
+.sheet.a2.density-roomy .body-text { line-height: 1.9; }
 .sheet.density-roomy .general-article { margin-bottom: 28px; }
-.sheet.density-roomy .general-article h3 { font-size: 24px; }
 .sheet.density-roomy .lead-article { padding-bottom: 24px; margin-bottom: 24px; }
 .sheet.density-roomy .columns { column-gap: 36px; }
 .sheet.density-roomy.cols-3 .columns { column-gap: 28px; }
 .sheet.density-roomy .shorts-grid { gap: 24px; }
-.sheet.density-compact { font-size: 13.5px; }
-.sheet.a4.density-compact { font-size: 12.5px; }
-.sheet.a2.density-compact { font-size: 14.5px; }
+.sheet.density-compact {
+  font-size: 13.5px; --lead-title: 32px; --gen-title: 19px;
+}
+.sheet.a4.density-compact {
+  font-size: 11.5px; --lead-title: 27px; --gen-title: 16.5px;
+}
+.sheet.a2.density-compact {
+  font-size: 14.5px; --lead-title: 37px; --gen-title: 21px;
+}
 .sheet.density-compact .body-text { line-height: 1.6; margin: 6px 0; }
+.sheet.a4.density-compact .body-text { line-height: 1.45; }
+.sheet.a2.density-compact .body-text { line-height: 1.55; }
 .sheet.density-compact .general-article { margin-bottom: 12px; }
-.sheet.density-compact .general-article h3 { font-size: 19px; }
 .sheet.density-compact .lead-article { padding-bottom: 12px; margin-bottom: 12px; }
-.sheet.density-compact .lead-article h2 { font-size: 32px; }
 .sheet.density-compact .columns { column-gap: 22px; }
 .sheet.density-compact.cols-3 .columns { column-gap: 18px; }
 .sheet.density-compact .shorts-grid { gap: 12px; }
 .sheet.density-compact .shorts-grid p { line-height: 1.5; }
+.sheet.a4.density-compact .shorts-grid p { line-height: 1.45; }
 /* 신문 설정 레이아웃 행: 면 이름 + 밀도 + 단 수 */
 .layout-row {
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
@@ -2348,8 +2373,8 @@ main:not(.card) > .hint { color: rgba(255, 253, 240, .85); }
   background: rgba(36, 86, 166, .045);
 }
 .sheet .general-article.span-full { column-span: all; }
-.lead-article h2 { font-size: calc(36px * var(--title-scale, 1)); }
-.general-article h3 { font-size: calc(22px * var(--title-scale, 1)); }
+.lead-article h2 { font-size: calc(var(--lead-title, 36px) * var(--title-scale, 1)); }
+.general-article h3 { font-size: calc(var(--gen-title, 22px) * var(--title-scale, 1)); }
 .album-card strong, .shorts-grid strong { font-size: calc(1em * var(--title-scale, 1)); }
 .inline-edit {
   width: 100%; box-sizing: border-box; font: inherit; color: inherit;
@@ -2412,11 +2437,10 @@ main:not(.card) > .hint { color: rgba(255, 253, 240, .85); }
 .sheet .masthead-meta { border-top-color: var(--sheet-rule, #141414); }
 .sheet .masthead h1 {
   color: var(--masthead-color, var(--sheet-ink, #141414));
-  font-size: calc(56px * var(--masthead-scale, 1));
+  font-size: calc(var(--masthead-title, 56px) * var(--masthead-scale, 1));
   display: flex; align-items: center; justify-content: center; gap: 16px;
   flex-wrap: wrap;
 }
-.sheet.a4 .masthead h1 { font-size: calc(42px * var(--masthead-scale, 1)); }
 .sheet .masthead-logo { max-width: 150px; max-height: 92px; object-fit: contain; }
 .masthead-font-serif { font-family: var(--serif); }
 .masthead-font-sans { font-family: var(--body); letter-spacing: 2px !important; }
@@ -3311,4 +3335,83 @@ html { scrollbar-gutter: stable; }
 }
 @media print {
   .sheet .selected-article, .sheet .selected-element { outline: none; background: transparent; }
+}
+
+/* ============================================================
+   면 클릭 선택 + A4 밀도 (2026-12-15)
+   지면이 주인공이라 선택 표시는 얇은 선과 작은 이름표만 둔다.
+   A4는 본문 12px(9pt)·행간 1.55에 맞춰 여백·제목·요소를 줄이고,
+   A3 벽신문 보통 밀도는 기존 크기를 유지한다.
+   ============================================================ */
+.sheet.page-target { outline: 1px solid rgba(36, 86, 166, .45); outline-offset: 4px; }
+.sheet .page-target-badge {
+  position: absolute; bottom: 8px; left: 8px; z-index: 4;
+  padding: 2px 9px; border-radius: 999px;
+  background: rgba(20, 20, 20, .78); color: #fffdf0;
+  font-family: var(--body); font-size: 12px; font-weight: 700; line-height: 1.5;
+  pointer-events: none;
+}
+.issue-sheets .sheet { position: relative; }
+.sheet.a4 .masthead-meta { font-size: 11px; padding-top: 5px; }
+.sheet.a4 .masthead h1 { margin: 6px 0; letter-spacing: 4px; }
+.sheet.a4 .masthead-publisher { font-size: 12px; margin-bottom: 6px; }
+.sheet.a4 .masthead-rule { margin-bottom: 14px; }
+.sheet.a4 .page-header {
+  font-size: 11.5px; padding: 6px 0 7px; margin-bottom: 14px;
+}
+.sheet.a4 .page-header strong { font-size: 17px; }
+.sheet.a4 .kicker { font-size: 11px; padding: 1px 8px; letter-spacing: 1.5px; }
+.sheet.a4 .lead-article { padding-bottom: 12px; margin-bottom: 12px; }
+.sheet.a4 .lead-article h2 { margin: 7px 0 4px; }
+.sheet.a4 .lead-subtitle { font-size: 15px; }
+.sheet.a4 .subtitle { font-size: 12.5px; }
+.sheet.a4 .byline { font-size: 11px; margin: 5px 0; }
+.sheet.a4 .body-text { line-height: 1.55; margin: 5px 0; }
+.sheet.a4.density-roomy .body-text { line-height: 1.75; margin: 7px 0; }
+.sheet.a4.density-compact .body-text { line-height: 1.45; margin: 4px 0; }
+.sheet.a4 figure { margin: 8px 0; }
+.sheet.a4 figcaption { font-size: 11px; padding-top: 4px; }
+.sheet.a4 .columns { column-gap: 20px; }
+.sheet.a4.cols-3 .columns { column-gap: 18px; }
+.sheet.a4 .general-article { margin-bottom: 14px; }
+.sheet.a4.density-roomy .general-article { margin-bottom: 20px; }
+.sheet.a4.density-compact .general-article { margin-bottom: 10px; }
+.sheet.a4 .general-article h3 { margin: 6px 0 3px; }
+.sheet.a4 .pull-quote { margin: 10px 4px; padding: 8px 12px; }
+.sheet.a4 .shorts-strip { margin-top: 8px; padding-top: 9px; }
+.sheet.a4 .shorts-strip h3 { font-size: 15px; margin-bottom: 8px; }
+.sheet.a4 .shorts-grid { gap: 14px; }
+.sheet.a4 .shorts-grid p { line-height: 1.5; margin: 4px 0; }
+.sheet.a4 .album-section > h3 { font-size: 16px; margin-bottom: 8px; }
+.sheet.a4 .album-grid { gap: 14px; }
+.sheet.a4 .album-card strong { font-size: 15px; }
+.sheet.a4 .album-caption { font-size: 12px; }
+.sheet.a4 .sheet-elements { gap: 10px; margin-bottom: 12px; }
+.sheet.a4 .sheet-element { padding: 9px 12px; }
+.sheet.a4 .sheet-element strong { font-size: 15px; }
+.sheet.a4 .sheet-element p { line-height: 1.55; }
+.sheet.a4 .editor-note { margin-top: 14px; padding-top: 10px; }
+.sheet.a4 .editor-note h3 { font-size: 16px; margin-bottom: 6px; }
+.sheet.a4 .editor-note p { line-height: 1.6; margin: 4px 0; }
+.sheet.a4 .sheet-footer { font-size: 11px; margin-top: 14px; padding-top: 7px; }
+.sheet.a4 .inline-title-lead { font-size: 26px; }
+.sheet.a4 .inline-title { font-size: 17px; }
+/* A4에서도 템플릿 성격은 살리되 지면 비례로 줄인다 */
+.sheet.a4.mode-magazine .lead-article h2 { font-size: 36px; }
+.sheet.a4.mode-magazine .general-article h3 { font-size: 20px; }
+.sheet.a4.mode-poster .masthead h1 { font-size: 34px; }
+.sheet.a4.mode-poster .lead-article h2 { font-size: 42px; }
+.sheet.a4.mode-poster .lead-subtitle { font-size: 17px; }
+.sheet.a4.mode-leadfull .lead-article h2 { font-size: 38px; }
+.sheet.a4.mode-home { padding: 28px 36px; }
+.sheet.a4.mode-home .masthead h1 { font-size: 32px; }
+.sheet.a4.mode-kids .lead-article,
+.sheet.a4.mode-kids .general-article { padding: 12px 14px; margin-bottom: 14px; }
+@media (max-width: 640px) {
+  .sheet.a4 { padding: 20px 16px; }
+  .sheet.a4.mode-home { padding: 22px 18px; }
+}
+@media print {
+  .sheet.page-target { outline: none; }
+  .sheet .page-target-badge { display: none !important; }
 }

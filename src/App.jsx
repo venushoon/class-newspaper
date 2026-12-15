@@ -2766,12 +2766,22 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [archiveElementId, setArchiveElementId] = useState(null);
   const [archiveElementDraft, setArchiveElementDraft] = useState(null);
   const [archiveElementAddOpen, setArchiveElementAddOpen] = useState(false);
+  // 지난호 템플릿 갤러리: 현재 호와 같은 방식으로 면을 골라 그 호
+  // 발행 스냅샷에만 적용한다. 저장 실패 시 화면 적용은 override로 유지.
+  const [archiveGalleryOpen, setArchiveGalleryOpen] = useState(false);
+  const [archiveTargetPage, setArchiveTargetPage] = useState(0);
+  const [archiveTplOverride, setArchiveTplOverride] = useState(null);
   const archiveElementAddRef = useRef(null);
   const clearArchiveElementPanel = () => {
     setArchiveElementId(null);
     setArchiveElementDraft(null);
   };
-  useEffect(() => { clearArchiveElementPanel(); }, [archive]);
+  useEffect(() => {
+    clearArchiveElementPanel();
+    setArchiveGalleryOpen(false);
+    setArchiveTargetPage(0);
+    setArchiveTplOverride(null);
+  }, [archive]);
   useEffect(() => {
     if (!archiveElementAddOpen) return undefined;
     const onDoc = (e) => {
@@ -3744,8 +3754,17 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         snapshot: { ...(sh.snapshot || {}), ...settingsOverride },
       }))
       : sheets).map((sh) => (archive !== 'all' && sh.snapshot
-        ? { ...sh, snapshot: { ...sh.snapshot, elements: archiveLiveElements } }
+        ? {
+          ...sh,
+          snapshot: {
+            ...sh.snapshot, ...(archiveTplOverride || {}),
+            elements: archiveLiveElements,
+          },
+        }
         : sh));
+    const archiveLayouts = pageLayoutsOf({
+      ...(mergedRecord || {}), ...(archiveTplOverride || {}), size,
+    });
     // 지난호 요소 저장: 그 호 발행 스냅샷에만 반영한다.
     const saveArchiveElements = async (elements, message, syncDraft = true) => {
       if (!archiveRecord || !mergedRecord) return;
@@ -3786,11 +3805,51 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     };
     const archivePageCount = Math.max(1, paginateArticles(
       archiveArticles[archive] || [], size,
-      layoutOf(settingsOf(mergedRecord || room))).length);
+      layoutOf({ ...settingsOf(mergedRecord || room), pageLayouts: archiveLayouts }),
+    ).length);
+    // 지난호 템플릿 적용: 고른 면만 바꿔 그 호 스냅샷과 학부모
+    // 공개본에 반영한다. 현재 호 기자실 설정은 건드리지 않는다.
+    const applyArchiveTemplate = async (tpl) => {
+      if (!archiveRecord || !mergedRecord) return;
+      const pageIdx = Math.min(archiveTargetPage, archivePageCount - 1);
+      const next = applyTemplateToLayouts(archiveLayouts, pageIdx, tpl);
+      const data = {
+        pageLayouts: next,
+        templateFirst: next[0].template,
+        densityFirst: next[0].density, columnsFirst: columnsOf(next[0].columns),
+        templateRest: next[1].template,
+        densityRest: next[1].density,
+        columnsRest: columnsOf(next[1].columns),
+      };
+      setArchiveTplOverride(data);
+      const fullRecord = { ...mergedRecord, ...data };
+      setBusy(true);
+      try {
+        let storedRecord = fullRecord;
+        try {
+          await writeIssueSnapshot(room.code, fullRecord);
+          storedRecord = slimPublishedRecord(fullRecord);
+          setArchiveSnapshots((prev) => ({
+            ...prev, [archive]: snapshotOf(fullRecord),
+          }));
+        } catch { /* 규칙 게시 전 폴백: 기록에 전부 남긴다 */ }
+        const nextPublished = publishedIssues.map(
+          (r) => (String(r.issue) === archive ? storedRecord : r));
+        await writeDoc(roomRef, { publishedIssues: nextPublished });
+        onRoomChange({ publishedIssues: nextPublished });
+        let note;
+        try { note = publicSyncNote(await syncPastPublicIssue(fullRecord)); }
+        catch { note = publicSyncFailNote; }
+        showToast(`${pageIdx + 1}면 템플릿을 '${tpl.name}'으로 바꿨어요.${note}`);
+      } catch (e) {
+        showToast(`템플릿 저장 실패: ${e.message} 화면 적용은 유지돼요.`);
+      } finally { setBusy(false); }
+    };
     const addArchiveElement = async (type) => {
       if (!confirmDiscardElementDraft(archiveElementDraft, archiveSelectedElement)) return;
       setArchiveElementAddOpen(false);
       setArchiveSettingsOpen(false);
+      setArchiveGalleryOpen(false);
       const label = ELEMENT_TYPES.find(([k]) => k === type)?.[1] || '알림';
       const el = newSheetElement(
         type, archivePageCount - 1, archiveLiveElements.length * 10);
@@ -3805,6 +3864,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       if (id !== archiveElementId
         && !confirmDiscardElementDraft(archiveElementDraft, archiveSelectedElement)) return;
       setArchiveSettingsOpen(false);
+      setArchiveGalleryOpen(false);
       if (id === archiveElementId && archiveElementDraft) return;
       const el = archiveLiveElements.find((e) => e.id === id);
       setArchiveElementId(id);
@@ -3825,6 +3885,19 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           <span className="tool-cluster tool-cluster-end">
             {archive !== 'all' && archiveRecord && (
               <>
+                <button type="button" aria-expanded={archiveGalleryOpen}
+                  className={`tool-solid${archiveGalleryOpen ? ' on' : ''}`}
+                  title="지면을 클릭해 면을 고른 뒤 템플릿을 그 면에만 적용해요"
+                  onClick={() => {
+                    if (!archiveGalleryOpen
+                      && !confirmDiscardElementDraft(
+                        archiveElementDraft, archiveSelectedElement)) return;
+                    if (!archiveGalleryOpen) {
+                      clearArchiveElementPanel();
+                      setArchiveSettingsOpen(false);
+                    }
+                    setArchiveGalleryOpen((v) => !v);
+                  }}>템플릿</button>
                 <button type="button" aria-expanded={archiveSettingsOpen}
                   className={`tool-solid${archiveSettingsOpen ? ' on' : ''}`}
                   title="이 호의 제호·테마·발행 정보를 옆 패널에서 바꾸면 지면에 바로 반영돼요"
@@ -3834,6 +3907,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                         archiveElementDraft, archiveSelectedElement)) return;
                     if (!archiveSettingsOpen) openSettings(mergedRecord, archive);
                     clearArchiveElementPanel();
+                    setArchiveGalleryOpen(false);
                     setArchiveSettingsOpen((v) => !v);
                   }}>신문 설정</button>
                 <span className="tool-more" ref={archiveElementAddRef}>
@@ -3873,7 +3947,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         </div>
         <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
         {archiveLoading && <p className="hint no-print">신문을 불러오는 중이에요…</p>}
-        <div className={`preview-layout${settingsOverride
+        <div className={`preview-layout${settingsOverride || archiveGalleryOpen
           || (archiveSelectedElement && archiveElementDraft) ? ' gallery-open' : ''}`}>
           <div className="archive-sheets preview-sheet-wrap">
             {liveSheets.map((sh) => (
@@ -3886,10 +3960,21 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                   ? saveArchiveElements : null}
                 selectedElementId={archive !== 'all' ? archiveElementId : null}
                 onSelectElement={archive !== 'all' ? selectArchiveElement : null}
+                selectedPage={archiveGalleryOpen ? archiveTargetPage : null}
+                onSelectPage={archive !== 'all' && archiveRecord
+                  ? setArchiveTargetPage : null}
                 articles={archiveArticles[sh.issue] || []} />
             ))}
           </div>
-          {archiveSelectedElement && archiveElementDraft && !settingsOverride && (
+          {archiveGalleryOpen && archive !== 'all' && archiveRecord && (
+            <TemplateGallery targetPage={archiveTargetPage}
+              setTargetPage={setArchiveTargetPage}
+              pageCount={archivePageCount} pageLayouts={archiveLayouts}
+              onApply={applyArchiveTemplate}
+              onClose={() => setArchiveGalleryOpen(false)} />
+          )}
+          {archiveSelectedElement && archiveElementDraft && !settingsOverride
+            && !archiveGalleryOpen && (
             <aside className="template-gallery property-panel no-print"
               aria-label="요소 속성 패널">
               <div className="template-gallery-head">
@@ -4652,7 +4737,7 @@ function TemplateGallery({ targetPage, setTargetPage, pageCount, pageLayouts, on
   return (
     <aside className="template-gallery no-print" aria-label="지면 템플릿 갤러리">
       <div className="template-gallery-head"
-        title="면을 고른 뒤 예시를 눌러 그 면에 바로 적용해요. 면마다 다른 템플릿을 쓸 수 있어요. 예: 1면 정통 신문, 2면 활동사진 앨범, 3면 짧은 소식 모음. 쪽이 늘면 새 면은 마지막 면 템플릿을 따르고, 발행하면 그 호 템플릿으로 저장돼요">
+        title="미리보기에서 면을 클릭하거나 아래에서 면을 고른 뒤 예시를 눌러 그 면에 바로 적용해요. 면마다 다른 템플릿을 쓸 수 있어요. 예: 1면 정통 신문, 2면 활동사진 앨범, 3면 짧은 소식 모음. 쪽이 늘면 새 면은 마지막 면 템플릿을 따르고, 발행하면 그 호 템플릿으로 저장돼요">
         <strong>템플릿</strong>
         <button type="button" className="template-gallery-close" onClick={onClose}
           aria-label="템플릿 갤러리 닫기">닫기</button>
@@ -4996,7 +5081,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
         backgroundColor: '#ffffff',
         cacheBust: false,
         filter: (node) => !(node.classList && node.classList.contains('no-print')),
-        style: { margin: '0', boxShadow: 'none' },
+        style: { margin: '0', boxShadow: 'none', outline: 'none' },
       });
       const a = document.createElement('a');
       a.href = dataUrl;
@@ -5477,6 +5562,8 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
                 onElementsChange={isOwner ? saveElements : null}
                 selectedElementId={isOwner ? selectedElementId : null}
                 onSelectElement={isOwner ? selectSheetElement : null}
+                selectedPage={galleryOpen ? galleryTargetPage : null}
+                onSelectPage={isOwner ? setGalleryTargetPage : null}
                 selectedId={isOwner ? selectedId : null}
                 onSelect={isOwner ? (id) => {
                   if (!closeElementPanel()) return;
@@ -5646,6 +5733,7 @@ function Sheet({
   markPending = false, snapshot = null,
   reorderable = false, onReorder = null, onPhotoResize = null,
   selectedId = null, onSelect = null, onInlineEdit = null,
+  selectedPage = null, onSelectPage = null,
   onElementsChange = null,
   selectedElementId: selectedElementProp, onSelectElement = null,
 }) {
@@ -6305,8 +6393,21 @@ function Sheet({
         } : sheetVars;
         return (
         <div key={pageIdx} style={pageVars}
-          data-sheet-page={elementsEditable ? pageIdx : undefined}
-          className={`sheet ${size.toLowerCase()} style-${tpl.sheetStyle || settings.sheetStyle} ${tpl.colorMode || settings.colorMode} lang-${settings.language} density-${side.density} cols-${side.columns} tpl-${tpl.id} mode-${tpl.mode} theme-${theme.id}${fill ? ' page-fill' : ''}`}>
+          data-sheet-page={elementsEditable || onSelectPage ? pageIdx : undefined}
+          title={onSelectPage
+            ? `${pageIdx + 1}면을 클릭하면 템플릿 적용 면으로 골라요` : undefined}
+          onClick={onSelectPage ? (e) => {
+            // 손잡이·입력란 클릭은 면 선택으로 보지 않는다. 기사·요소
+            // 클릭은 각자 선택되면서 그 면도 템플릿 대상으로 함께 골라진다.
+            if (e.target.closest('button,input,textarea,select,a')) return;
+            onSelectPage(pageIdx);
+          } : undefined}
+          className={`sheet ${size.toLowerCase()} style-${tpl.sheetStyle || settings.sheetStyle} ${tpl.colorMode || settings.colorMode} lang-${settings.language} density-${side.density} cols-${side.columns} tpl-${tpl.id} mode-${tpl.mode} theme-${theme.id}${fill ? ' page-fill' : ''}${selectedPage === pageIdx ? ' page-target' : ''}`}>
+          {selectedPage === pageIdx && (
+            <span className="page-target-badge no-print" aria-hidden="true">
+              {pageIdx + 1}면 템플릿 대상
+            </span>
+          )}
           {pageIdx === 0 ? (
             <header className="masthead">
               {settings.showHeaderFooter && (
