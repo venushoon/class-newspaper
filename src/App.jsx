@@ -252,7 +252,9 @@ async function countIssueArticles(code, issue, noPublished) {
   const snap = await getCountFromServer(noPublished ? query(col) : query(col, where('issue', '==', issue)));
   return snap.data().count;
 }
-const PUBLIC_LINK_NOTICE = '신문 보는 주소가 바뀌었어요. 담임 선생님이 새로 보내 주신 링크로 들어와 주세요.';
+// 공개 중단(ready:false) 문서와 없는 문서는 규칙상 둘 다 읽기 거부로 와서
+// 학부모 화면에서 구분할 수 없다. 두 경우를 함께 안내한다.
+const PUBLIC_LINK_NOTICE = '지금은 공개가 중단됐거나 주소가 바뀐 신문이에요. 담임 선생님이 새로 보내 주신 링크로 들어와 주세요.';
 
 // 공개 기사 사본 생성: 학생 uid·status·rejectReason·원 order는 제외하고
 // 정렬용 순번(0, 1, 2...)만 다시 매긴다.
@@ -305,7 +307,9 @@ function chunkPublicArticles(items, maxBytes = 3500000, maxCount = 20) {
 // 2) 기존 공개본 교정 재발행이면 빠진 하위 기사 먼저 삭제
 // 3) 승인 기사 청크 분할 쓰기
 // 4) ready:true 전환
-async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, existingPubId = '' }) {
+async function writePublicIssueSnapshot({
+  ownerUid, record, approvedArticles, existingPubId = '', keepHidden = false,
+}) {
   const pubRef = isPubId(existingPubId)
     ? doc(db, 'publicIssues', existingPubId)
     : doc(collection(db, 'publicIssues'));
@@ -401,7 +405,9 @@ async function writePublicIssueSnapshot({ ownerUid, record, approvedArticles, ex
     }));
   }
 
-  await updateDoc(pubRef, { ready: true, updatedAt: serverTimestamp() });
+  // 공개 중단 상태의 호를 고쳐 다시 쓸 때는 ready:false를 유지해
+  // 학부모 링크가 저절로 다시 열리지 않게 한다(조회수는 위에서 보존).
+  await updateDoc(pubRef, { ready: !keepHidden, updatedAt: serverTimestamp() });
   return pubId;
 }
 
@@ -2208,11 +2214,20 @@ function ArticleComments({ roomCode, articleId, authUser, showToast }) {
   );
 }
 
+/* 요소 한 개를 저장 모양(elementsOf 정규화)으로 맞춘다. 새 요소·초안·저장본을
+   같은 모양으로 비교해야 색·테두리 키 유무만으로 '저장 안 함'으로 오판하지 않는다. */
+const normalizedElement = (el) => (el ? elementsOf({ elements: [el] })[0] || null : null);
+const sameElement = (a, b) =>
+  JSON.stringify(normalizedElement(a)) === JSON.stringify(normalizedElement(b));
+/* 저장 안 한 요소 초안을 버리기 전 확인. 변경이 없으면 그냥 통과한다. */
+const confirmDiscardElementDraft = (draft, saved) => !draft || sameElement(draft, saved)
+  || confirm('저장하지 않은 요소 내용이 있어요. 닫으면 사라져요. 그래도 닫을까요?');
+
 /* 지면 요소 한 개 만들기: 미리보기 '요소 추가'와 빈 구석 제안이 함께 쓴다.
    기본은 빈 구석에 넣기 좋은 1단(일정 표는 2단, 구분선은 전폭), 기사 아래. */
 function newSheetElement(type, page, order) {
   const label = ELEMENT_TYPES.find(([k]) => k === type)?.[1] || '알림';
-  return {
+  return normalizedElement({
     id: `el-${Date.now().toString(36)}-${order}`,
     type, title: type === 'divider' ? '' : label,
     body: type === 'schedule' ? '월 | 행사\n화 | 행사'
@@ -2222,7 +2237,7 @@ function newSheetElement(type, page, order) {
     answer: type === 'quiz' ? '정답' : '',
     span: type === 'divider' ? 'full' : type === 'schedule' ? 'col2' : 'col1',
     widthPct: null, place: 'bottom', page, order,
-  };
+  });
 }
 /* 면·위치(기사 위 먼저)·순서대로 정렬하고 순서를 다시 매긴다. */
 function sortedSheetElements(elements) {
@@ -3607,6 +3622,31 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       isPast: true, targetIssue: String(issue),
     });
   };
+  // 지난 호 수정(설정·요소)을 학부모 공개본에도 자동 반영한다.
+  // 같은 pubId를 덮어써 링크는 유지하고, 공개 중단 호는 ready:false를
+  // 유지한 채 내용만 갱신한다(조회수 보존은 writePublicIssueSnapshot 담당).
+  const syncPastPublicIssue = async (record) => {
+    if (!isPubId(record?.pubId)) return 'none';
+    const approvedList = await fetchIssueApprovedArticles(room.code, record.issue, false);
+    const snap = {
+      ...settingsOf(room), name: room.name, size: sizeOf(room.size), ...record,
+    };
+    await writePublicIssueSnapshot({
+      ownerUid: authUser.uid,
+      record: snap,
+      approvedArticles: approvedList,
+      existingPubId: record.pubId,
+      keepHidden: record.publicHidden === true,
+    });
+    return record.publicHidden ? 'hidden' : 'synced';
+  };
+  const publicSyncNote = (status) => (status === 'synced'
+    ? ' 학부모 링크에도 반영됐어요.'
+    : status === 'hidden'
+      ? ' 공개 중단 상태라 학부모 링크는 계속 막혀 있고, 다시 공개하면 반영돼요.'
+      : ' 학부모 링크가 아직 없어 이 호 지면에만 반영돼요.');
+  const publicSyncFailNote = ' 다만 학부모 링크 반영에 실패했어요.'
+    + ' 신문 목록에서 "공개본 다시 만들기"를 눌러 주세요.';
   const saveSettings = async () => {
     const f = settingsForm;
     if (!f || !f.isPast) return;
@@ -3643,7 +3683,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         ? storedRecord : r));
       await writeDoc(roomRef, { publishedIssues: nextPublished });
       onRoomChange({ publishedIssues: nextPublished });
-      showToast(`제${f.targetIssue}호 설정을 저장했어요. 이 호 지면과 학부모 링크에만 반영돼요.`);
+      let note;
+      try { note = publicSyncNote(await syncPastPublicIssue(fullRecord)); }
+      catch { note = publicSyncFailNote; }
+      showToast(`제${f.targetIssue}호 설정을 저장했어요.${note}`);
     } catch (e) {
       showToast(e?.code === 'permission-denied'
         ? '설정 저장이 거부됐어요. 이 기자실의 주인 계정인지 확인해 주세요.'
@@ -3705,8 +3748,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     // 지난호 요소 저장: 그 호 발행 스냅샷에만 반영한다.
     const saveArchiveElements = async (elements, message, syncDraft = true) => {
       if (!archiveRecord || !mergedRecord) return;
+      const nextElements = sortedSheetElements(elementsOf({ elements }));
       const fullRecord = {
-        ...archiveRecord, ...designOf(mergedRecord), elements,
+        ...archiveRecord, ...designOf(mergedRecord), elements: nextElements,
       };
       setBusy(true);
       try {
@@ -3723,11 +3767,16 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         await writeDoc(roomRef, { publishedIssues: nextPublished });
         onRoomChange({ publishedIssues: nextPublished });
         if (syncDraft && archiveElementId) {
-          const next = elements.find((e) => e.id === archiveElementId);
+          const next = nextElements.find((e) => e.id === archiveElementId);
           if (next) setArchiveElementDraft({ ...next });
           else clearArchiveElementPanel();
         }
-        showToast(message);
+        let note;
+        try {
+          note = publicSyncNote(await syncPastPublicIssue(
+            { ...mergedRecord, elements: nextElements }));
+        } catch { note = publicSyncFailNote; }
+        showToast(`${message}${note}`);
       } catch (e) {
         showToast(e?.code === 'permission-denied'
           ? '요소 저장이 거부됐어요. 이 기자실의 주인 계정인지 확인해 주세요.'
@@ -3738,6 +3787,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       archiveArticles[archive] || [], size,
       layoutOf(settingsOf(mergedRecord || room))).length);
     const addArchiveElement = async (type) => {
+      if (!confirmDiscardElementDraft(archiveElementDraft, archiveSelectedElement)) return;
       setArchiveElementAddOpen(false);
       setArchiveSettingsOpen(false);
       const label = ELEMENT_TYPES.find(([k]) => k === type)?.[1] || '알림';
@@ -3751,6 +3801,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         false);
     };
     const selectArchiveElement = (id) => {
+      if (id !== archiveElementId
+        && !confirmDiscardElementDraft(archiveElementDraft, archiveSelectedElement)) return;
       setArchiveSettingsOpen(false);
       if (id === archiveElementId && archiveElementDraft) return;
       const el = archiveLiveElements.find((e) => e.id === id);
@@ -3776,6 +3828,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                   className={`tool-solid${archiveSettingsOpen ? ' on' : ''}`}
                   title="이 호의 제호·테마·발행 정보를 옆 패널에서 바꾸면 지면에 바로 반영돼요"
                   onClick={() => {
+                    if (!archiveSettingsOpen
+                      && !confirmDiscardElementDraft(
+                        archiveElementDraft, archiveSelectedElement)) return;
                     if (!archiveSettingsOpen) openSettings(mergedRecord, archive);
                     clearArchiveElementPanel();
                     setArchiveSettingsOpen((v) => !v);
@@ -3815,7 +3870,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               title="열었던 화면으로 돌아가요">닫기</button>
           </span>
         </div>
-        <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: ${printMode === 'screen' ? '4mm' : '10mm'}; } }`}</style>
+        <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
         {archiveLoading && <p className="hint no-print">신문을 불러오는 중이에요…</p>}
         <div className={`preview-layout${settingsOverride
           || (archiveSelectedElement && archiveElementDraft) ? ' gallery-open' : ''}`}>
@@ -3839,7 +3894,12 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               <div className="template-gallery-head">
                 <strong>요소 속성</strong>
                 <button type="button" className="template-gallery-close"
-                  onClick={clearArchiveElementPanel}
+                  onClick={() => {
+                    if (confirmDiscardElementDraft(
+                      archiveElementDraft, archiveSelectedElement)) {
+                      clearArchiveElementPanel();
+                    }
+                  }}
                   aria-label="요소 속성 패널 닫기">닫기</button>
               </div>
               <ElementPropertyFields draft={archiveElementDraft}
@@ -3852,6 +3912,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                 onDelete={() => {
                   const label = ELEMENT_TYPES
                     .find(([k]) => k === archiveSelectedElement.type)?.[1] || '요소';
+                  // 지난 호 화면에는 실행 취소가 없어 삭제 전에 확인받는다.
+                  if (!confirm(`${label}을(를) 삭제할까요? 지난 호에서는 되돌릴 수 없어요.`)) return;
                   clearArchiveElementPanel();
                   saveArchiveElements(
                     sortedSheetElements(archiveBaseElements.filter(
@@ -4985,7 +5047,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
     if (elementDraft && selectedElementId) {
       const saved = settingsOf({ ...room, ...(tplOverride || {}) }).elements
         .find((e) => e.id === selectedElementId);
-      if (JSON.stringify(saved) !== JSON.stringify(elementDraft)) {
+      if (!sameElement(saved, elementDraft)) {
         showToast('요소 내용을 저장하거나 패널을 닫은 뒤 발행해 주세요.');
         return;
       }
@@ -5079,6 +5141,12 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
   const baseSettings = settingsOf(baseRoom);
   const selectedElement = baseSettings.elements
     .find((e) => e.id === selectedElementId) || null;
+  // 저장 안 한 초안이 있으면 확인받고 패널을 닫는다. 취소하면 false.
+  const closeElementPanel = () => {
+    if (!confirmDiscardElementDraft(elementDraft, selectedElement)) return false;
+    clearElementPanel();
+    return true;
+  };
   // 요소 초안은 저장 전에도 지면에 바로 반영한다. 실행 취소 기록은
   // 초안이 아닌 저장된 elements를 기준으로 남는다.
   const liveElements = elementDraft && selectedElement
@@ -5096,6 +5164,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
   const showFillSuggest = isOwner && !fillSuggestDismissed && shown.length > 0
     && lastPageFill && lastPageFill.slack > 0.35;
   const openSettingsPanel = () => {
+    if (!closeElementPanel()) return;
     setSettingsForm({
       date: room.date || todaySeoul(), issue: String(room.issue),
       size, name: room.name || '', ...baseSettings,
@@ -5103,7 +5172,6 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
     });
     setGalleryOpen(false);
     setSelectedId(null);
-    clearElementPanel();
     setSettingsOpen(true);
   };
   const closeSettingsPanel = () => {
@@ -5147,18 +5215,21 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
   // 요소 값은 elements 목록 안에 있어 규칙의 목록 검증 범위 안이다.
   // 규칙 게시 전이면 화면 적용만 유지한다. 실행 취소는 elements만 기록한다.
   const saveElements = async (elements, message, syncDraft = true) => {
+    // 저장 모양으로 정규화해 둔다. 초안과 저장본 모양이 같아야
+    // 발행 전 '저장 안 한 요소' 판정이 어긋나지 않는다.
+    const nextElements = sortedSheetElements(elementsOf({ elements }));
     pushHistory({ roomFields: ['elements'] });
-    setTplOverride((prev) => ({ ...(prev || {}), elements }));
-    if (settingsForm) setSettingsForm({ ...settingsForm, elements });
+    setTplOverride((prev) => ({ ...(prev || {}), elements: nextElements }));
+    if (settingsForm) setSettingsForm({ ...settingsForm, elements: nextElements });
     if (syncDraft && selectedElementId) {
-      const next = elements.find((e) => e.id === selectedElementId);
+      const next = nextElements.find((e) => e.id === selectedElementId);
       if (next) setElementDraft({ ...next });
       else clearElementPanel();
     }
     try {
       await updateDoc(doc(db, 'rooms', room.code),
-        { elements, teacherProof: deleteField() });
-      onRoomChange?.({ elements });
+        { elements: nextElements, teacherProof: deleteField() });
+      onRoomChange?.({ elements: nextElements });
       showToast(message);
     } catch (e) {
       showToast(e?.code === 'permission-denied'
@@ -5169,6 +5240,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
   // 요소 추가: 마지막 면 기사 아래에 넣고 바로 속성 패널을 연다.
   // 면·위치·너비는 패널에서 바꿀 수 있다. 빈 구석 제안도 같은 경로다.
   const addSheetElement = async (type) => {
+    if (!closeElementPanel()) return;
     setElementAddOpen(false);
     setGalleryOpen(false);
     setSettingsOpen(false);
@@ -5184,6 +5256,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
       false);
   };
   const selectSheetElement = (id) => {
+    if (id !== selectedElementId && !closeElementPanel()) return;
     setGalleryOpen(false);
     setSettingsOpen(false);
     setSelectedId(null);
@@ -5251,7 +5324,8 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
                 className={`tool-solid${galleryOpen ? ' on' : ''}`}
                 title="면을 고르고 템플릿 예시를 눌러 그 면 지면 구성을 바꿔요. 기사 클릭은 속성 조절, 더블클릭은 바로 편집, 점 손잡이 끌기는 순서 변경, 사진 모서리 끌기는 크기 조절이에요"
                 onClick={() => {
-                  setSettingsOpen(false); clearElementPanel(); setSelectedId(null);
+                  if (!galleryOpen && !closeElementPanel()) return;
+                  setSettingsOpen(false); setSelectedId(null);
                   setGalleryOpen((v) => !v);
                 }}>
                 템플릿
@@ -5402,8 +5476,9 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
                 onSelectElement={isOwner ? selectSheetElement : null}
                 selectedId={isOwner ? selectedId : null}
                 onSelect={isOwner ? (id) => {
+                  if (!closeElementPanel()) return;
                   setGalleryOpen(false); setSettingsOpen(false);
-                  clearElementPanel(); setSelectedId(id);
+                  setSelectedId(id);
                 } : null}
                 onInlineEdit={isOwner ? (a, patch) => saveArticlePatch(
                   a, patch, '지면 위에서 고친 내용을 저장했어요.') : null} />}
@@ -5451,7 +5526,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
             <div className="template-gallery-head">
               <strong>요소 속성</strong>
               <button type="button" className="template-gallery-close"
-                onClick={clearElementPanel} aria-label="요소 속성 패널 닫기">닫기</button>
+                onClick={closeElementPanel} aria-label="요소 속성 패널 닫기">닫기</button>
             </div>
             <ElementPropertyFields draft={elementDraft}
               onChange={setElementDraft}
@@ -5506,7 +5581,7 @@ function PublicView({ pubId = '' }) {
           if (alive) {
             setState({
               loading: false, pubDoc: null, articles: [],
-              error: '신문을 준비하는 중이에요. 잠시 뒤 새로고침해 주세요.',
+              error: '지금은 공개가 중단된 신문이에요. 담임 선생님이 다시 공개하면 이 링크로 볼 수 있어요.',
             });
           }
           return;

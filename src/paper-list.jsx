@@ -11,8 +11,7 @@ export const parentNoticeText = (room, rec) => {
   const link = parentLink(rec?.pubId);
   return `[${rec.name || room.name} 제${rec.issue}호 발행 안내]\n`
     + `학부모님, 우리 반 신문 제${rec.issue}호가 발행됐어요. `
-    + `아래 링크를 누르면 코드 입력 없이 신문을 보실 수 있어요.\n${link}\n`
-    + '이전 링크는 더 이상 열리지 않으니 새 링크로 다시 들어와 주세요.';
+    + `아래 링크를 누르면 코드 입력 없이 신문을 보실 수 있어요.\n${link}`;
 };
 /* QR 크게 보기 창: 학생 참여·학부모 링크가 함께 쓴다.
    평소 화면에는 QR을 깔지 않고, 교실 화면에 띄울 때만 크게 연다. */
@@ -60,7 +59,7 @@ export function PublishedLinkBox({ room, record, showToast, onClose }) {
       <strong>제{record.issue}호 발행 완료</strong>
       <p className="hint">
         학부모용 발행신문 링크예요. 코드 입력 없이 이 호만 열려요.
-        이전 링크는 더 이상 열리지 않으니 새 링크로 다시 보내 주세요.
+        지난 호 링크도 그대로 열리니, 이 호 링크만 새로 보내 주세요.
       </p>
       {link ? (
         <>
