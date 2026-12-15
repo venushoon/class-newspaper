@@ -5509,7 +5509,7 @@ function Sheet({
       if (e.target.closest('button,input,textarea,select,a')) return;
       onSelect(a.id);
     },
-    title: '클릭하면 기사 속성을 조절할 수 있어요. 제목·본문은 더블클릭해 바로 고쳐요',
+    title: '더블클릭해 바로 고쳐요',
   } : {});
   const selectedClass = (a) => (selectedId === a.id ? ' selected-article' : '');
   // 드래그 순서 바꾸기(선생님 미리보기 전용): 기사 오른쪽 위 손잡이를
@@ -6002,7 +6002,7 @@ function Sheet({
             'data-element-place': elementsEditable ? place : undefined,
             style: { flexBasis: basis, maxWidth: basis },
             title: elementsEditable
-              ? '클릭하면 요소 내용을 고칠 수 있어요. 제목·내용은 더블클릭해 바로 고쳐요'
+              ? '더블클릭해 바로 고쳐요'
               : undefined,
             onClick: elementsEditable ? (e) => {
               if (e.target.closest('button,input,textarea,select,a')) return;

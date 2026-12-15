@@ -3176,3 +3176,33 @@ html { scrollbar-gutter: stable; }
 @media print {
   .element-property { display: none !important; }
 }
+
+/* 인라인 편집 표시: 지면이 주인공이라 입력 폼처럼 드러내지 않는다.
+   두꺼운 테두리·노랑 외곽 없이 얇은 밑줄과 옅은 배경, 커서만으로 충분하다. */
+.sheet .inline-edit {
+  background: rgba(20, 20, 20, .035);
+  border: 0; border-bottom: 1px solid rgba(20, 20, 20, .4);
+  border-radius: 0; padding: 2px 3px; margin: 0 0 4px;
+  box-shadow: none; outline: none; caret-color: currentColor;
+}
+.sheet textarea.inline-edit { padding: 3px; line-height: 1.65; }
+.sheet .inline-edit:focus, .sheet .inline-edit:focus-visible {
+  outline: none; box-shadow: none;
+  border-bottom-color: rgba(20, 20, 20, .65);
+  background: rgba(20, 20, 20, .05);
+}
+/* 선택 표시도 얇고 옅게 */
+.sheet .selected-article {
+  outline: 1px solid rgba(36, 86, 166, .4); outline-offset: 3px;
+  background: rgba(36, 86, 166, .02);
+}
+.sheet .selected-element {
+  outline: 1px solid rgba(20, 20, 20, .32); outline-offset: 3px;
+}
+.issue-sheets.reorderable .sheet-element:hover,
+.issue-sheets.reorderable .sheet-element-wrap:hover {
+  outline: 1px solid rgba(20, 20, 20, .16); outline-offset: 3px;
+}
+@media print {
+  .sheet .selected-article, .sheet .selected-element { outline: none; background: transparent; }
+}
