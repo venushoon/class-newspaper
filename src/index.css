@@ -3122,3 +3122,57 @@ html { scrollbar-gutter: stable; }
 .preview-tools .tool-title {
   color: rgba(255, 253, 240, .85); font-size: 15px; font-weight: 700;
 }
+
+/* 요소 속성 패널: 미리보기에서 요소를 클릭하면 오른쪽에 뜬다.
+   지면이 주인공이라 패널은 조용하게, 저장만 종이색으로 또렷하게. */
+.element-property { display: grid; gap: 10px; }
+.element-property > .hint { margin: 0; color: rgba(255, 253, 240, .82); }
+.element-property label { margin: 0; }
+.element-property input:not([type="number"]),
+.element-property textarea {
+  width: 100%; box-sizing: border-box; margin-top: 0;
+  min-height: 42px; padding: 9px 11px; font-size: 15px;
+}
+.element-property textarea { min-height: 64px; resize: vertical; line-height: 1.55; }
+.element-property .element-span-row button {
+  flex: 1 1 0; height: 38px; min-height: 38px; padding: 0 8px; font-size: 14px;
+  background: transparent; color: var(--chalk);
+  border: 1.5px solid rgba(255, 253, 240, .4);
+}
+.element-property .element-span-row button.on {
+  background: var(--chalk); color: var(--ink); border-color: var(--chalk);
+  font-weight: 700;
+}
+.element-property .element-page-label {
+  display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto;
+  font-size: 14.5px;
+}
+.element-property .element-page-label input[type="number"] {
+  width: 62px; height: 38px; min-height: 38px; margin: 0;
+  padding: 0 8px; text-align: center; font-size: 15px;
+}
+.element-property-actions {
+  display: flex; gap: 8px; align-items: stretch; margin-top: 2px;
+}
+.element-property-actions .primary.big { flex: 1 1 auto; margin-top: 0; }
+.element-property-actions .element-delete {
+  flex: 0 0 auto; height: 46px; min-height: 46px; padding: 0 16px;
+  background: transparent; color: rgba(255, 253, 240, .85);
+  border: 1.5px solid rgba(255, 253, 240, .4); font-size: 15px;
+}
+.element-property-actions .element-delete:hover:not(:disabled) {
+  border-color: rgba(255, 253, 240, .8); color: var(--chalk);
+}
+/* 요소 더블클릭 바로 편집 입력 */
+.inline-element-title { font-size: 1.05em; font-weight: 800; }
+.inline-element-body, .inline-element-choices { line-height: 1.6; resize: vertical; }
+.inline-element-answer { font-size: .92em; }
+.issue-sheets.reorderable .sheet-element,
+.issue-sheets.reorderable .sheet-element-wrap { cursor: pointer; }
+@media (max-width: 760px) {
+  .element-property .element-span-row button { flex-basis: calc(33.333% - 5px); }
+  .element-property-actions .element-delete { padding: 0 13px; }
+}
+@media print {
+  .element-property { display: none !important; }
+}

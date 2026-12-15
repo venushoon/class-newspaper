@@ -2207,39 +2207,120 @@ function ArticleComments({ roomCode, articleId, authUser, showToast }) {
   );
 }
 
-/* 신문 전체 디자인 설정: 색상 테마·제호·지면 요소·머리글/바닥글. */
+/* 지면 요소 한 개 만들기: 미리보기 '요소 추가'와 빈 구석 제안이 함께 쓴다.
+   기본은 빈 구석에 넣기 좋은 1단(일정 표는 2단, 구분선은 전폭), 기사 아래. */
+function newSheetElement(type, page, order) {
+  const label = ELEMENT_TYPES.find(([k]) => k === type)?.[1] || '알림';
+  return {
+    id: `el-${Date.now().toString(36)}-${order}`,
+    type, title: type === 'divider' ? '' : label,
+    body: type === 'schedule' ? '월 | 행사\n화 | 행사'
+      : type === 'weather' ? '맑음 · 최고 24도'
+        : type === 'quiz' ? '문제를 입력하세요.' : '내용을 입력하세요.',
+    choices: type === 'quiz' ? '보기 1\n보기 2\n보기 3' : '',
+    answer: type === 'quiz' ? '정답' : '',
+    span: type === 'divider' ? 'full' : type === 'schedule' ? 'col2' : 'col1',
+    widthPct: null, place: 'bottom', page, order,
+  };
+}
+/* 면·위치(기사 위 먼저)·순서대로 정렬하고 순서를 다시 매긴다. */
+function sortedSheetElements(elements) {
+  return [...elements]
+    .sort((a, b) => a.page - b.page
+      || (a.place === b.place ? 0 : a.place === 'top' ? -1 : 1)
+      || a.order - b.order)
+    .map((e, i) => ({ ...e, order: i * 10 }));
+}
+
+/* 요소 속성 패널 입력: 미리보기에서 요소를 클릭하면 오른쪽 패널에 뜬다.
+   값을 바꾸면 지면에 바로 반영되고, 저장은 버튼으로 한다.
+   신문 설정 패널에는 요소 입력을 두지 않는다(중복 제거). */
+function ElementPropertyFields({ draft, onChange, onSave, onDelete, busy = false }) {
+  const set = (patch) => onChange({ ...draft, ...patch });
+  const label = ELEMENT_TYPES.find(([k]) => k === draft.type)?.[1] || '요소';
+  return (
+    <div className="element-property">
+      <p className="hint">
+        {label} · {draft.page + 1}면 {draft.place === 'bottom' ? '기사 아래' : '기사 위'}.
+        지면에서 제목·내용을 더블클릭해도 바로 고칠 수 있어요.
+      </p>
+      {draft.type !== 'divider' && (
+        <>
+          <label>제목
+            <input value={draft.title} maxLength={80} placeholder="요소 제목"
+              onChange={(e) => set({ title: e.target.value })} />
+          </label>
+          <label>{draft.type === 'schedule' ? '일정 (한 줄에 하나씩)'
+            : draft.type === 'quiz' ? '문제' : '내용'}
+            <textarea rows={draft.type === 'schedule' ? 4 : 3}
+              value={draft.body} maxLength={1000}
+              placeholder={draft.type === 'schedule' ? '예: 월 | 체육대회'
+                : draft.type === 'quiz' ? '퀴즈 문제' : '내용'}
+              onChange={(e) => set({ body: e.target.value })} />
+          </label>
+          {draft.type === 'quiz' && (
+            <>
+              <label>보기 (한 줄에 하나씩)
+                <textarea rows={3} value={draft.choices || ''} maxLength={500}
+                  placeholder={'예: 사과\n바나나'}
+                  onChange={(e) => set({ choices: e.target.value })} />
+              </label>
+              <label>정답
+                <input value={draft.answer || ''} maxLength={200}
+                  placeholder="지면에는 거꾸로 작게 실려요"
+                  onChange={(e) => set({ answer: e.target.value })} />
+              </label>
+            </>
+          )}
+        </>
+      )}
+      <div className="element-span-row" role="group" aria-label="요소 너비">
+        <strong>너비</strong>
+        {ELEMENT_SPANS.map(([key, text]) => (
+          <button key={key} type="button"
+            className={!draft.widthPct && draft.span === key ? 'on' : ''}
+            aria-pressed={!draft.widthPct && draft.span === key}
+            title={`${text} 너비로 맞춰요`}
+            onClick={() => set({ span: key, widthPct: null })}>{text}</button>
+        ))}
+        {draft.widthPct
+          ? <span className="element-width-pct">직접 조절 {draft.widthPct}%</span> : null}
+      </div>
+      <div className="element-span-row" role="group" aria-label="요소 위치">
+        <strong>위치</strong>
+        {[['top', '기사 위'], ['bottom', '기사 아래']].map(([key, text]) => (
+          <button key={key} type="button"
+            className={(draft.place || 'top') === key ? 'on' : ''}
+            aria-pressed={(draft.place || 'top') === key}
+            title={`요소를 ${text}에 놓아요`}
+            onClick={() => set({ place: key })}>{text}</button>
+        ))}
+        <label className="element-page-label">면
+          <input type="number" min="1" max="40" value={draft.page + 1}
+            aria-label="요소가 실릴 면"
+            onChange={(e) => set({
+              page: Math.min(39, Math.max(0, Number(e.target.value || 1) - 1)),
+            })} />
+        </label>
+      </div>
+      <div className="element-property-actions">
+        <button type="button" className="primary big" disabled={busy} onClick={onSave}>
+          요소 저장
+        </button>
+        <button type="button" className="element-delete" disabled={busy} onClick={onDelete}>
+          삭제
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* 신문 전체 디자인 설정: 색상 테마·제호·머리글/바닥글.
+   지면 요소 내용 입력은 미리보기 요소 속성 패널에만 둔다. */
+
 function DesignSettings({ form, setForm, showToast }) {
   const design = designOf(form);
   const set = (patch) => setForm({ ...form, ...patch });
-  const elements = design.elements;
-  const setElements = (next) => set({
-    elements: next.map((e, i) => ({ ...e, order: i * 10 })),
-  });
-  const addElement = (type) => {
-    const label = ELEMENT_TYPES.find(([k]) => k === type)?.[1] || '알림';
-    setElements([...elements, {
-      id: `el-${Date.now().toString(36)}-${elements.length}`,
-      type, title: type === 'divider' ? '' : label,
-      body: type === 'schedule' ? '월 | 행사\n화 | 행사'
-        : type === 'weather' ? '맑음 · 최고 24도'
-          : type === 'quiz' ? '문제를 입력하세요.' : '내용을 입력하세요.',
-      choices: type === 'quiz' ? '보기 1\n보기 2\n보기 3' : '',
-      answer: type === 'quiz' ? '정답' : '',
-      // 빈 구석에 넣기 좋게 기본은 1단(일정 표는 2단, 구분선은 전폭).
-      span: type === 'divider' ? 'full' : type === 'schedule' ? 'col2' : 'col1',
-      widthPct: null, place: 'top',
-      page: 0, order: elements.length * 10,
-    }]);
-  };
-  const patchElement = (idx, patch) => setElements(
-    elements.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
-  const moveElement = (idx, dir) => {
-    const next = [...elements];
-    const to = idx + dir;
-    if (to < 0 || to >= next.length) return;
-    [next[idx], next[to]] = [next[to], next[idx]];
-    setElements(next);
-  };
   const onLogo = async (file) => {
     if (!file) return;
     try {
@@ -2306,76 +2387,6 @@ function DesignSettings({ form, setForm, showToast }) {
         면 채우기 <span className="step-optional">단 균형·세로 맞춤으로 빈 구석 줄이기</span>
       </label>
 
-      <h3>지면 요소</h3>
-      <p className="hint">알림 박스·일정 표·날씨 칸·퀴즈를 원하는 면에 넣어요. 너비는 단 기준으로 고르고, 미리보기에서는 점 손잡이로 끌어 옮기고 꼭지점으로 크기를 바꿔요.</p>
-      <div className="element-add-row">
-        {ELEMENT_TYPES.map(([key, label]) => (
-          <button key={key} type="button" onClick={() => addElement(key)}>+ {label}</button>
-        ))}
-      </div>
-      {elements.map((el, idx) => (
-        <div key={el.id} className="element-editor">
-          <div className="element-editor-head">
-            <strong>{ELEMENT_TYPES.find(([k]) => k === el.type)?.[1]}</strong>
-            <label className="element-page-label">면
-              <input type="number" min="1" max="40" value={el.page + 1}
-                onChange={(e) => setElements(elements.map((x, i) => (i === idx
-                  ? { ...x, page: Math.max(0, Number(e.target.value || 1) - 1) } : x)))} />
-            </label>
-            <span className="element-editor-actions">
-              <button type="button" onClick={() => moveElement(idx, -1)}>위로</button>
-              <button type="button" onClick={() => moveElement(idx, 1)}>아래로</button>
-              <button type="button" onClick={() => setElements(elements.filter((_, i) => i !== idx))}>삭제</button>
-            </span>
-          </div>
-          <div className="element-span-row" role="group" aria-label="요소 너비">
-            <strong>너비</strong>
-            {ELEMENT_SPANS.map(([key, label]) => (
-              <button key={key} type="button"
-                className={!el.widthPct && el.span === key ? 'on' : ''}
-                aria-pressed={!el.widthPct && el.span === key}
-                title={`${label} 너비로 맞춰요`}
-                onClick={() => patchElement(idx, { span: key, widthPct: null })}>
-                {label}
-              </button>
-            ))}
-            {el.widthPct ? <span className="element-width-pct">직접 조절 {el.widthPct}%</span> : null}
-          </div>
-          <div className="element-span-row" role="group" aria-label="요소 위치">
-            <strong>위치</strong>
-            {[['top', '기사 위'], ['bottom', '기사 아래']].map(([key, label]) => (
-              <button key={key} type="button"
-                className={(el.place || 'top') === key ? 'on' : ''}
-                aria-pressed={(el.place || 'top') === key}
-                title={`요소를 ${label}에 놓아요`}
-                onClick={() => patchElement(idx, { place: key })}>
-                {label}
-              </button>
-            ))}
-          </div>
-          {el.type !== 'divider' && (
-            <>
-              <input value={el.title} maxLength={80} placeholder="요소 제목"
-                onChange={(e) => patchElement(idx, { title: e.target.value })} />
-              <textarea rows={el.type === 'schedule' ? 4 : 2} value={el.body} maxLength={1000}
-                placeholder={el.type === 'schedule' ? '한 줄에 하나씩, 예: 월 | 체육대회'
-                  : el.type === 'quiz' ? '퀴즈 문제' : '내용'}
-                onChange={(e) => patchElement(idx, { body: e.target.value })} />
-              {el.type === 'quiz' && (
-                <>
-                  <textarea rows={3} value={el.choices || ''} maxLength={500}
-                    placeholder={'보기 (한 줄에 하나씩)\n예: 사과\n바나나'}
-                    aria-label="퀴즈 보기"
-                    onChange={(e) => patchElement(idx, { choices: e.target.value })} />
-                  <input value={el.answer || ''} maxLength={200}
-                    placeholder="정답 (지면에는 거꾸로 작게 실려요)" aria-label="퀴즈 정답"
-                    onChange={(e) => patchElement(idx, { answer: e.target.value })} />
-                </>
-              )}
-            </>
-          )}
-        </div>
-      ))}
     </>
   );
 }
@@ -2638,6 +2649,32 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [tab, setTab] = useState(initialTab || 'papers'); // papers|articles|invite|roster|ai|rooms (신문 설정은 미리보기 패널)
   const [archiveFrom, setArchiveFrom] = useState('papers'); // 지난호 미리보기를 연 곳
   const [archiveSettingsOpen, setArchiveSettingsOpen] = useState(false);
+  // 지난호 미리보기 요소 속성 패널(현재 호 미리보기와 같은 방식)
+  const [archiveElementId, setArchiveElementId] = useState(null);
+  const [archiveElementDraft, setArchiveElementDraft] = useState(null);
+  const [archiveElementAddOpen, setArchiveElementAddOpen] = useState(false);
+  const archiveElementAddRef = useRef(null);
+  const clearArchiveElementPanel = () => {
+    setArchiveElementId(null);
+    setArchiveElementDraft(null);
+  };
+  useEffect(() => { clearArchiveElementPanel(); }, [archive]);
+  useEffect(() => {
+    if (!archiveElementAddOpen) return undefined;
+    const onDoc = (e) => {
+      if (archiveElementAddRef.current
+        && !archiveElementAddRef.current.contains(e.target)) {
+        setArchiveElementAddOpen(false);
+      }
+    };
+    const onKey = (e) => { if (e.key === 'Escape') setArchiveElementAddOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [archiveElementAddOpen]);
   const [expandedId, setExpandedId] = useState(null); // 기사 검토에서 본문을 펼친 기사
   const [issueThumbs, setIssueThumbs] = useState({}); // 호수 -> 썸네일 재료
   const thumbCacheRef = useRef({}); // 호수 -> 썸네일 재료 캐시(탭 재방문 시 재읽기 방지)
@@ -3552,12 +3589,77 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           : { issue: archive, date: room.date, snapshot: null }];
     const settingsOverride = archiveSettingsOpen && settingsForm?.isPast
       && settingsForm.targetIssue === archive ? settingsForm : null;
-    const liveSheets = settingsOverride
+    const archiveBaseElements = mergedRecord
+      ? designOf(mergedRecord).elements : [];
+    const archiveSelectedElement = archiveBaseElements
+      .find((e) => e.id === archiveElementId) || null;
+    const archiveLiveElements = archiveElementDraft && archiveSelectedElement
+      ? archiveBaseElements.map(
+        (e) => (e.id === archiveElementDraft.id ? archiveElementDraft : e))
+      : archiveBaseElements;
+    const liveSheets = (settingsOverride
       ? sheets.map((sh) => ({
         ...sh, date: settingsOverride.date,
         snapshot: { ...(sh.snapshot || {}), ...settingsOverride },
       }))
-      : sheets;
+      : sheets).map((sh) => (archive !== 'all' && sh.snapshot
+        ? { ...sh, snapshot: { ...sh.snapshot, elements: archiveLiveElements } }
+        : sh));
+    // 지난호 요소 저장: 그 호 발행 스냅샷에만 반영한다.
+    const saveArchiveElements = async (elements, message, syncDraft = true) => {
+      if (!archiveRecord || !mergedRecord) return;
+      const fullRecord = {
+        ...archiveRecord, ...designOf(mergedRecord), elements,
+      };
+      setBusy(true);
+      try {
+        let storedRecord = fullRecord;
+        try {
+          await writeIssueSnapshot(room.code, fullRecord);
+          storedRecord = slimPublishedRecord(fullRecord);
+          setArchiveSnapshots((prev) => ({
+            ...prev, [archive]: snapshotOf(fullRecord),
+          }));
+        } catch { /* 규칙 게시 전 폴백: 기록에 전부 남긴다 */ }
+        const nextPublished = publishedIssues.map(
+          (r) => (String(r.issue) === archive ? storedRecord : r));
+        await writeDoc(roomRef, { publishedIssues: nextPublished });
+        onRoomChange({ publishedIssues: nextPublished });
+        if (syncDraft && archiveElementId) {
+          const next = elements.find((e) => e.id === archiveElementId);
+          if (next) setArchiveElementDraft({ ...next });
+          else clearArchiveElementPanel();
+        }
+        showToast(message);
+      } catch (e) {
+        showToast(e?.code === 'permission-denied'
+          ? '요소 저장이 거부됐어요. 이 기자실의 주인 계정인지 확인해 주세요.'
+          : `요소 저장 실패: ${e.message}`);
+      } finally { setBusy(false); }
+    };
+    const archivePageCount = Math.max(1, paginateArticles(
+      archiveArticles[archive] || [], size,
+      layoutOf(settingsOf(mergedRecord || room))).length);
+    const addArchiveElement = async (type) => {
+      setArchiveElementAddOpen(false);
+      setArchiveSettingsOpen(false);
+      const label = ELEMENT_TYPES.find(([k]) => k === type)?.[1] || '알림';
+      const el = newSheetElement(
+        type, archivePageCount - 1, archiveLiveElements.length * 10);
+      const elements = sortedSheetElements([...archiveLiveElements, el]);
+      setArchiveElementId(el.id);
+      setArchiveElementDraft({ ...elements.find((e) => e.id === el.id) });
+      await saveArchiveElements(elements,
+        `마지막 면에 ${label}을(를) 넣었어요. 오른쪽 패널에서 내용을 고쳐 저장하세요.`,
+        false);
+    };
+    const selectArchiveElement = (id) => {
+      setArchiveSettingsOpen(false);
+      if (id === archiveElementId && archiveElementDraft) return;
+      const el = archiveLiveElements.find((e) => e.id === id);
+      setArchiveElementId(id);
+      setArchiveElementDraft(el ? { ...el } : null);
+    };
     return (
       <main>
         <div className="row no-print preview-tools archive-tools">
@@ -3575,11 +3677,32 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
               <>
                 <button type="button" aria-expanded={archiveSettingsOpen}
                   className={`tool-solid${archiveSettingsOpen ? ' on' : ''}`}
-                  title="이 호의 제호·테마·요소·발행 정보를 옆 패널에서 바꾸면 지면에 바로 반영돼요"
+                  title="이 호의 제호·테마·발행 정보를 옆 패널에서 바꾸면 지면에 바로 반영돼요"
                   onClick={() => {
                     if (!archiveSettingsOpen) openSettings(mergedRecord, archive);
+                    clearArchiveElementPanel();
                     setArchiveSettingsOpen((v) => !v);
                   }}>신문 설정</button>
+                <span className="tool-more" ref={archiveElementAddRef}>
+                  <button type="button" aria-expanded={archiveElementAddOpen}
+                    aria-haspopup="menu"
+                    className={`tool-solid${archiveElementAddOpen ? ' on' : ''}`}
+                    title="알림 박스·일정 표·날씨 칸·한마디·퀴즈 박스·구분선을 이 호 마지막 면에 넣고 바로 내용을 고쳐요"
+                    onClick={() => setArchiveElementAddOpen((v) => !v)}>
+                    요소 추가 ▾
+                  </button>
+                  {archiveElementAddOpen && (
+                    <span className="tool-menu" role="menu" aria-label="요소 추가">
+                      {ELEMENT_TYPES.map(([key, label]) => (
+                        <button key={key} type="button" role="menuitem"
+                          className="tool-menu-item"
+                          onClick={() => addArchiveElement(key)}>
+                          <span>+ {label}</span>
+                        </button>
+                      ))}
+                    </span>
+                  )}
+                </span>
                 <button type="button" className="tool-solid"
                   onClick={() => openIssueEdit(archive)}
                   title={`제${archive}호 기사를 편집해요`}>기사 편집하기</button>
@@ -3597,16 +3720,49 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         </div>
         <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: ${printMode === 'screen' ? '4mm' : '10mm'}; } }`}</style>
         {archiveLoading && <p className="hint no-print">신문을 불러오는 중이에요…</p>}
-        <div className={`preview-layout${settingsOverride ? ' gallery-open' : ''}`}>
+        <div className={`preview-layout${settingsOverride
+          || (archiveSelectedElement && archiveElementDraft) ? ' gallery-open' : ''}`}>
           <div className="archive-sheets preview-sheet-wrap">
             {liveSheets.map((sh) => (
               <Sheet key={sh.issue} room={room} issue={sh.issue} date={sh.date}
                 size={archive === 'all' ? size
                   : (settingsOverride?.size || archiveSize || sh.snapshot?.size || size)}
                 snapshot={sh.snapshot}
+                reorderable={archive !== 'all' && Boolean(archiveRecord)}
+                onElementsChange={archive !== 'all' && archiveRecord
+                  ? saveArchiveElements : null}
+                selectedElementId={archive !== 'all' ? archiveElementId : null}
+                onSelectElement={archive !== 'all' ? selectArchiveElement : null}
                 articles={archiveArticles[sh.issue] || []} />
             ))}
           </div>
+          {archiveSelectedElement && archiveElementDraft && !settingsOverride && (
+            <aside className="template-gallery property-panel no-print"
+              aria-label="요소 속성 패널">
+              <div className="template-gallery-head">
+                <strong>요소 속성</strong>
+                <button type="button" className="template-gallery-close"
+                  onClick={clearArchiveElementPanel}
+                  aria-label="요소 속성 패널 닫기">닫기</button>
+              </div>
+              <ElementPropertyFields draft={archiveElementDraft}
+                onChange={setArchiveElementDraft} busy={busy}
+                onSave={() => saveArchiveElements(
+                  sortedSheetElements(archiveBaseElements.map(
+                    (e) => (e.id === archiveElementDraft.id
+                      ? archiveElementDraft : e))),
+                  '요소 내용을 저장했어요.')}
+                onDelete={() => {
+                  const label = ELEMENT_TYPES
+                    .find(([k]) => k === archiveSelectedElement.type)?.[1] || '요소';
+                  clearArchiveElementPanel();
+                  saveArchiveElements(
+                    sortedSheetElements(archiveBaseElements.filter(
+                      (e) => e.id !== archiveSelectedElement.id)),
+                    `${label}을(를) 삭제했어요.`, false);
+                }} />
+            </aside>
+          )}
           {settingsOverride && (
             <aside className="template-gallery settings-panel no-print" aria-label="신문 설정 패널">
               <div className="template-gallery-head">
@@ -4394,6 +4550,31 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
   const [printApprovedOnly, setPrintApprovedOnly] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const [propertyDraft, setPropertyDraft] = useState(null);
+  // 요소 속성 패널: 클릭한 요소의 초안을 오른쪽 패널에서 고친다.
+  // 초안은 지면에 바로 반영되지만 저장 전에는 기자실 설정에 남지 않는다.
+  const [selectedElementId, setSelectedElementId] = useState(null);
+  const [elementDraft, setElementDraft] = useState(null);
+  const [elementAddOpen, setElementAddOpen] = useState(false);
+  const elementAddRef = useRef(null);
+  useEffect(() => {
+    if (!elementAddOpen) return undefined;
+    const onDoc = (e) => {
+      if (elementAddRef.current && !elementAddRef.current.contains(e.target)) {
+        setElementAddOpen(false);
+      }
+    };
+    const onKey = (e) => { if (e.key === 'Escape') setElementAddOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [elementAddOpen]);
+  const clearElementPanel = () => {
+    setSelectedElementId(null);
+    setElementDraft(null);
+  };
   const [zoomMode, setZoomMode] = useState('fit'); // fit | 숫자(0.5~1.5)
   const [wrapWidth, setWrapWidth] = useState(0);
   const [printMode, setPrintMode] = useState('print'); // print | screen
@@ -4450,7 +4631,8 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
   // 떨림 방지: zoom이 걸린 지면 자체를 재면 배율 변화가 너비 변화로
   // 되먹임돼 화면이 계속 흔들린다. zoom 없는 바깥 틀 너비를 재고,
   // 패널 너비(340+간격 20)는 상수로 빼며, 배율은 0.01 단위로 고정한다.
-  const panelOpen = isOwner && (galleryOpen || settingsOpen || Boolean(selectedArticle));
+  const panelOpen = isOwner && (galleryOpen || settingsOpen
+    || Boolean(selectedArticle) || Boolean(selectedElementId && elementDraft));
   useEffect(() => {
     const el = previewLayoutRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -4541,6 +4723,11 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
       setTplOverride((prev) => ({ ...(prev || {}), ...snap.room }));
       if (settingsForm && snap.room.elements) {
         setSettingsForm({ ...settingsForm, elements: snap.room.elements });
+      }
+      if (snap.room.elements && selectedElementId) {
+        const restored = snap.room.elements.find((e) => e.id === selectedElementId);
+        if (restored) setElementDraft({ ...restored });
+        else clearElementPanel();
       }
     }
     // 문서별로 따로 쓴다. 한 기사가 지워졌거나 거부돼도 나머지는 반영한다.
@@ -4698,6 +4885,14 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
       showToast('신문 설정을 저장하거나 닫은 뒤 발행해 주세요.');
       return;
     }
+    if (elementDraft && selectedElementId) {
+      const saved = settingsOf({ ...room, ...(tplOverride || {}) }).elements
+        .find((e) => e.id === selectedElementId);
+      if (JSON.stringify(saved) !== JSON.stringify(elementDraft)) {
+        showToast('요소 내용을 저장하거나 패널을 닫은 뒤 발행해 주세요.');
+        return;
+      }
+    }
     setPublishBusy(true);
     try {
       const result = await publishIssue(
@@ -4783,8 +4978,17 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
     }
   };
   const settingsOverride = settingsOpen && settingsForm ? settingsForm : null;
-  const effectiveRoom = { ...room, ...(tplOverride || {}), ...(settingsOverride || {}) };
-  const roomSettingsNow = settingsOf(effectiveRoom);
+  const baseRoom = { ...room, ...(tplOverride || {}), ...(settingsOverride || {}) };
+  const baseSettings = settingsOf(baseRoom);
+  const selectedElement = baseSettings.elements
+    .find((e) => e.id === selectedElementId) || null;
+  // 요소 초안은 저장 전에도 지면에 바로 반영한다. 실행 취소 기록은
+  // 초안이 아닌 저장된 elements를 기준으로 남는다.
+  const liveElements = elementDraft && selectedElement
+    ? baseSettings.elements.map((e) => (e.id === elementDraft.id ? elementDraft : e))
+    : baseSettings.elements;
+  const effectiveRoom = { ...baseRoom, elements: liveElements };
+  const roomSettingsNow = { ...baseSettings, elements: liveElements };
   // 지금 쪽 나눔 기준 면 수. 갤러리에서 면을 골라 템플릿을 적용한다.
   const previewPages = articles === null ? []
     : paginateArticles(shown, size, layoutOf(roomSettingsNow));
@@ -4797,11 +5001,12 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
   const openSettingsPanel = () => {
     setSettingsForm({
       date: room.date || todaySeoul(), issue: String(room.issue),
-      size, name: room.name || '', ...roomSettingsNow,
+      size, name: room.name || '', ...baseSettings,
       isPast: false, targetIssue: String(room.issue),
     });
     setGalleryOpen(false);
     setSelectedId(null);
+    clearElementPanel();
     setSettingsOpen(true);
   };
   const closeSettingsPanel = () => {
@@ -4841,40 +5046,18 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
         : `면 채우기 저장 실패: ${e.message}`);
     }
   };
-  // 빈 구석 채우기 제안: 마지막 면 기사 아래 빈 곳에 요소를 바로 넣는다.
-  const addFillElement = async (type) => {
+  // 요소 저장: 미리보기 이동·크기·인라인 수정·속성 패널이 함께 쓴다.
+  // 요소 값은 elements 목록 안에 있어 규칙의 목록 검증 범위 안이다.
+  // 규칙 게시 전이면 화면 적용만 유지한다. 실행 취소는 elements만 기록한다.
+  const saveElements = async (elements, message, syncDraft = true) => {
     pushHistory({ roomFields: ['elements'] });
-    const label = ELEMENT_TYPES.find(([k]) => k === type)?.[1] || '알림';
-    const elements = [...roomSettingsNow.elements, {
-      id: `el-${Date.now().toString(36)}-${roomSettingsNow.elements.length}`,
-      type, title: label,
-      body: type === 'weather' ? '맑음 · 최고 24도'
-        : type === 'quiz' ? '문제를 입력하세요.' : '내용을 입력하세요.',
-      choices: type === 'quiz' ? '보기 1\n보기 2\n보기 3' : '',
-      answer: type === 'quiz' ? '정답' : '',
-      span: 'col1', widthPct: null, place: 'bottom',
-      page: pageCount - 1, order: roomSettingsNow.elements.length * 10,
-    }];
     setTplOverride((prev) => ({ ...(prev || {}), elements }));
     if (settingsForm) setSettingsForm({ ...settingsForm, elements });
-    try {
-      await updateDoc(doc(db, 'rooms', room.code),
-        { elements, teacherProof: deleteField() });
-      onRoomChange?.({ elements });
-      showToast(`마지막 면에 ${label}을(를) 넣었어요. 내용은 신문 설정에서 고칠 수 있어요.`);
-    } catch (e) {
-      showToast(e?.code === 'permission-denied'
-        ? '화면에는 넣었어요. 저장은 새 규칙을 게시한 뒤에 돼요.'
-        : `요소 저장 실패: ${e.message}`);
+    if (syncDraft && selectedElementId) {
+      const next = elements.find((e) => e.id === selectedElementId);
+      if (next) setElementDraft({ ...next });
+      else clearElementPanel();
     }
-  };
-  // 미리보기에서 요소 드래그 이동·너비 조절: 화면에 바로 적용하고 저장한다.
-  // 요소 새 필드(span·widthPct·퀴즈 보기/정답)는 elements 목록 안에 있어
-  // 규칙의 목록 검증 범위 안이다. 규칙 게시 전이면 화면 적용만 유지한다.
-  const saveElements = async (elements, message) => {
-    pushHistory({ roomFields: ['elements'] });
-    setTplOverride((prev) => ({ ...(prev || {}), elements }));
-    if (settingsForm) setSettingsForm({ ...settingsForm, elements });
     try {
       await updateDoc(doc(db, 'rooms', room.code),
         { elements, teacherProof: deleteField() });
@@ -4885,6 +5068,46 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
         ? '화면에는 반영했어요. 저장은 새 규칙을 게시한 뒤에 돼요.'
         : `요소 저장 실패: ${e.message}`);
     }
+  };
+  // 요소 추가: 마지막 면 기사 아래에 넣고 바로 속성 패널을 연다.
+  // 면·위치·너비는 패널에서 바꿀 수 있다. 빈 구석 제안도 같은 경로다.
+  const addSheetElement = async (type) => {
+    setElementAddOpen(false);
+    setGalleryOpen(false);
+    setSettingsOpen(false);
+    setSelectedId(null);
+    const label = ELEMENT_TYPES.find(([k]) => k === type)?.[1] || '알림';
+    const el = newSheetElement(
+      type, pageCount - 1, roomSettingsNow.elements.length * 10);
+    const elements = sortedSheetElements([...roomSettingsNow.elements, el]);
+    setSelectedElementId(el.id);
+    setElementDraft({ ...elements.find((e) => e.id === el.id) });
+    await saveElements(elements,
+      `마지막 면에 ${label}을(를) 넣었어요. 오른쪽 패널에서 내용을 고쳐 저장하세요.`,
+      false);
+  };
+  const selectSheetElement = (id) => {
+    setGalleryOpen(false);
+    setSettingsOpen(false);
+    setSelectedId(null);
+    if (id === selectedElementId && elementDraft) return;
+    const el = roomSettingsNow.elements.find((e) => e.id === id);
+    setSelectedElementId(id);
+    setElementDraft(el ? { ...el } : null);
+  };
+  const saveElementDraft = async () => {
+    if (!elementDraft || !selectedElement) return;
+    const elements = sortedSheetElements(baseSettings.elements.map(
+      (e) => (e.id === elementDraft.id ? elementDraft : e)));
+    await saveElements(elements, '요소 내용을 저장했어요.');
+  };
+  const deleteSheetElement = async () => {
+    if (!selectedElement) return;
+    const label = ELEMENT_TYPES.find(([k]) => k === selectedElement.type)?.[1] || '요소';
+    const elements = sortedSheetElements(
+      baseSettings.elements.filter((e) => e.id !== selectedElement.id));
+    clearElementPanel();
+    await saveElements(elements, `${label}을(를) 삭제했어요.`, false);
   };
   useEffect(() => {
     if (galleryTargetPage > pageCount - 1) setGalleryTargetPage(Math.max(0, pageCount - 1));
@@ -4930,15 +5153,38 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
               <button type="button" aria-expanded={galleryOpen}
                 className={`tool-solid${galleryOpen ? ' on' : ''}`}
                 title="면을 고르고 템플릿 예시를 눌러 그 면 지면 구성을 바꿔요. 기사 클릭은 속성 조절, 더블클릭은 바로 편집, 점 손잡이 끌기는 순서 변경, 사진 모서리 끌기는 크기 조절이에요"
-                onClick={() => { setSettingsOpen(false); setGalleryOpen((v) => !v); }}>
+                onClick={() => {
+                  setSettingsOpen(false); clearElementPanel(); setSelectedId(null);
+                  setGalleryOpen((v) => !v);
+                }}>
                 템플릿
               </button>
               <button type="button" aria-expanded={settingsOpen}
                 className={`tool-solid${settingsOpen ? ' on' : ''}`}
-                title="제호·테마·요소·발행 정보를 옆 패널에서 바꾸면 지면에 바로 반영돼요"
+                title="제호·테마·발행 정보를 옆 패널에서 바꾸면 지면에 바로 반영돼요"
                 onClick={() => (settingsOpen ? closeSettingsPanel() : openSettingsPanel())}>
                 신문 설정
               </button>
+              <span className="tool-more" ref={elementAddRef}>
+                <button type="button" aria-expanded={elementAddOpen}
+                  aria-haspopup="menu"
+                  className={`tool-solid${elementAddOpen ? ' on' : ''}`}
+                  title="알림 박스·일정 표·날씨 칸·한마디·퀴즈 박스·구분선을 마지막 면에 넣고 바로 내용을 고쳐요"
+                  onClick={() => setElementAddOpen((v) => !v)}>
+                  요소 추가 ▾
+                </button>
+                {elementAddOpen && (
+                  <span className="tool-menu" role="menu" aria-label="요소 추가">
+                    {ELEMENT_TYPES.map(([key, label]) => (
+                      <button key={key} type="button" role="menuitem"
+                        className="tool-menu-item"
+                        onClick={() => addSheetElement(key)}>
+                        <span>+ {label}</span>
+                      </button>
+                    ))}
+                  </span>
+                )}
+              </span>
             </>
           )}
           <span className="tool-more" ref={moreRef}>
@@ -5026,10 +5272,10 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
       {showFillSuggest && (
         <div className="fill-suggest no-print" role="status">
           <span>마지막 면이 약 {Math.round(lastPageFill.slack * 100)}% 비어요.</span>
-          <button type="button" onClick={() => addFillElement('notice')}>+ 알림 박스</button>
-          <button type="button" onClick={() => addFillElement('weather')}>+ 날씨 칸</button>
-          <button type="button" onClick={() => addFillElement('quote')}>+ 한마디</button>
-          <button type="button" onClick={() => addFillElement('quiz')}>+ 퀴즈 박스</button>
+          <button type="button" onClick={() => addSheetElement('notice')}>+ 알림 박스</button>
+          <button type="button" onClick={() => addSheetElement('weather')}>+ 날씨 칸</button>
+          <button type="button" onClick={() => addSheetElement('quote')}>+ 한마디</button>
+          <button type="button" onClick={() => addSheetElement('quiz')}>+ 퀴즈 박스</button>
           <button type="button"
             title="마지막 면을 활동사진 앨범 템플릿으로 바꿔요"
             onClick={() => {
@@ -5055,9 +5301,12 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
                 reorderable={isOwner} onReorder={reorderShown}
                 onPhotoResize={isOwner ? resizePhoto : null}
                 onElementsChange={isOwner ? saveElements : null}
+                selectedElementId={isOwner ? selectedElementId : null}
+                onSelectElement={isOwner ? selectSheetElement : null}
                 selectedId={isOwner ? selectedId : null}
                 onSelect={isOwner ? (id) => {
-                  setGalleryOpen(false); setSettingsOpen(false); setSelectedId(id);
+                  setGalleryOpen(false); setSettingsOpen(false);
+                  clearElementPanel(); setSelectedId(id);
                 } : null}
                 onInlineEdit={isOwner ? (a, patch) => saveArticlePatch(
                   a, patch, '지면 위에서 고친 내용을 저장했어요.') : null} />}
@@ -5097,6 +5346,19 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
             </button>
             <ArticleComments roomCode={room.code} articleId={selectedArticle.id}
               authUser={authUser} showToast={showToast} />
+          </aside>
+        )}
+        {selectedElement && elementDraft && isOwner && !galleryOpen && !settingsOpen && (
+          <aside className="template-gallery property-panel no-print"
+            aria-label="요소 속성 패널">
+            <div className="template-gallery-head">
+              <strong>요소 속성</strong>
+              <button type="button" className="template-gallery-close"
+                onClick={clearElementPanel} aria-label="요소 속성 패널 닫기">닫기</button>
+            </div>
+            <ElementPropertyFields draft={elementDraft}
+              onChange={setElementDraft}
+              onSave={saveElementDraft} onDelete={deleteSheetElement} />
           </aside>
         )}
         {galleryOpen && isOwner && (
@@ -5210,6 +5472,7 @@ function Sheet({
   reorderable = false, onReorder = null, onPhotoResize = null,
   selectedId = null, onSelect = null, onInlineEdit = null,
   onElementsChange = null,
+  selectedElementId: selectedElementProp, onSelectElement = null,
 }) {
   const [inlineEdit, setInlineEdit] = useState(null); // {id, field, value}
   const saveInline = () => {
@@ -5490,7 +5753,15 @@ function Sheet({
   // 지면 요소 편집(선생님 미리보기 전용): 점 손잡이로 끌어 면 안 순서와
   // 면을 바꾸고, 꼭지점으로 너비를 조절한다(단 경계 근처에서는 단에 붙음).
   const elementsEditable = Boolean(reorderable && onElementsChange);
-  const [selectedElementId, setSelectedElementId] = useState(null);
+  // 요소 선택: 미리보기가 속성 패널을 열 수 있게 밖에서 받을 수도 있다.
+  // 손잡이(끌기·크기)는 패널을 열지 않고 테두리만 표시한다(끌는 중
+  // 패널이 열리면 지면 배율이 바뀌어 끌기가 튄다). 클릭만 패널을 연다.
+  const [internalElementId, setInternalElementId] = useState(null);
+  const selectedElementId = selectedElementProp !== undefined
+    ? selectedElementProp : internalElementId;
+  const markElement = (id) => setInternalElementId(id);
+  const selectElement = (id) => { setInternalElementId(id); onSelectElement?.(id); };
+  const [elementInline, setElementInline] = useState(null); // {id, field, value}
   const [elementDrag, setElementDrag] = useState(null); // {id, overId, after, overPage}
   const elementDragRef = useRef(null);
   const [elementResizing, setElementResizing] = useState(null); // {id, widthPct, span}
@@ -5538,7 +5809,7 @@ function Sheet({
       onPointerDown: (e) => {
         e.preventDefault(); e.stopPropagation();
         e.currentTarget.setPointerCapture?.(e.pointerId);
-        setSelectedElementId(el.id);
+        markElement(el.id);
         const d = { id: el.id, overId: el.id, after: false, overPage: el.page };
         elementDragRef.current = d; setElementDrag(d);
       },
@@ -5617,7 +5888,7 @@ function Sheet({
       onPointerDown: (e) => {
         e.preventDefault(); e.stopPropagation();
         e.currentTarget.setPointerCapture?.(e.pointerId);
-        setSelectedElementId(el.id);
+        markElement(el.id);
         const box = e.currentTarget.closest('[data-element-id]');
         const container = e.currentTarget.closest('.sheet-elements');
         elementResizeRef.current = {
@@ -5673,6 +5944,47 @@ function Sheet({
     }
     return '';
   };
+  // 요소 더블클릭 바로 편집: 기사 제목·본문과 같은 방식. 놓으면(blur)
+  // elements 전체를 넘겨 저장하고, 실행 취소 범위도 elements 하나로 남는다.
+  const saveElementInline = () => {
+    if (!elementInline) return;
+    const el = allElements.find((x) => x.id === elementInline.id);
+    const limits = { title: 80, body: 1000, choices: 500, answer: 200 };
+    const value = elementInline.value.slice(0, limits[elementInline.field] || 1000);
+    setElementInline(null);
+    if (!el || value === String(el[elementInline.field] || '')) return;
+    commitElements(allElements.map((x) => (x.id === el.id
+      ? { ...x, [elementInline.field]: value } : x)), '요소 내용을 고쳤어요.');
+  };
+  const elementInlineField = (el, field, multiline = false) => {
+    if (!elementsEditable || elementInline?.id !== el.id
+      || elementInline.field !== field) return null;
+    const common = {
+      className: `inline-edit inline-element-${field} no-print`,
+      value: elementInline.value, autoFocus: true,
+      'aria-label': '요소 바로 편집',
+      onChange: (e) => setElementInline({ ...elementInline, value: e.target.value }),
+      onBlur: saveElementInline,
+      onClick: (e) => e.stopPropagation(),
+      onDoubleClick: (e) => e.stopPropagation(),
+      onKeyDown: (e) => {
+        if (e.key === 'Escape') setElementInline(null);
+        if (e.key === 'Enter' && (!multiline || e.ctrlKey)) {
+          e.preventDefault(); e.currentTarget.blur();
+        }
+      },
+    };
+    return multiline
+      ? <textarea {...common} rows={field === 'choices' ? 3 : 4} />
+      : <input {...common} />;
+  };
+  const elementDoubleClick = (el, field) => (elementsEditable ? {
+    onDoubleClick: (e) => {
+      e.stopPropagation();
+      selectElement(el.id);
+      setElementInline({ id: el.id, field, value: String(el[field] || '') });
+    },
+  } : {});
   const renderElements = (pageIdx, side, place = 'top') => {
     const items = allElements.filter(
       (e) => e.page === pageIdx && (e.place === 'bottom') === (place === 'bottom'));
@@ -5689,9 +6001,12 @@ function Sheet({
             'data-element-page': elementsEditable ? pageIdx : undefined,
             'data-element-place': elementsEditable ? place : undefined,
             style: { flexBasis: basis, maxWidth: basis },
+            title: elementsEditable
+              ? '클릭하면 요소 내용을 고칠 수 있어요. 제목·내용은 더블클릭해 바로 고쳐요'
+              : undefined,
             onClick: elementsEditable ? (e) => {
               if (e.target.closest('button,input,textarea,select,a')) return;
-              setSelectedElementId(el.id);
+              selectElement(el.id);
             } : undefined,
           };
           const selected = elementsEditable && selectedElementId === el.id;
@@ -5732,12 +6047,16 @@ function Sheet({
             return (
               <div key={el.id} {...common} className={`sheet-element schedule${cls}`}>
                 {handles}
-                <strong>{el.title || (en ? 'Schedule' : '일정')}</strong>
-                <table><tbody>
-                  {rows.map(([when, what], i) => (
-                    <tr key={i}><th>{when}</th><td>{what}</td></tr>
-                  ))}
-                </tbody></table>
+                {elementInlineField(el, 'title')
+                  || <strong {...elementDoubleClick(el, 'title')}>
+                    {el.title || (en ? 'Schedule' : '일정')}</strong>}
+                {elementInlineField(el, 'body', true) || (
+                  <table {...elementDoubleClick(el, 'body')}><tbody>
+                    {rows.map(([when, what], i) => (
+                      <tr key={i}><th>{when}</th><td>{what}</td></tr>
+                    ))}
+                  </tbody></table>
+                )}
               </div>
             );
           }
@@ -5746,26 +6065,33 @@ function Sheet({
             return (
               <div key={el.id} {...common} className={`sheet-element quiz${cls}`}>
                 {handles}
-                <strong>{el.title || (en ? 'Quiz' : '퀴즈')}</strong>
-                {el.body.split(/\n+/).map((line, i) => <p key={i}>{line}</p>)}
-                {choices.length > 0 && (
-                  <ol className="quiz-choices">
+                {elementInlineField(el, 'title')
+                  || <strong {...elementDoubleClick(el, 'title')}>
+                    {el.title || (en ? 'Quiz' : '퀴즈')}</strong>}
+                {elementInlineField(el, 'body', true)
+                  || el.body.split(/\n+/).map((line, i) => (
+                    <p key={i} {...elementDoubleClick(el, 'body')}>{line}</p>))}
+                {elementInlineField(el, 'choices', true) || (choices.length > 0 && (
+                  <ol className="quiz-choices" {...elementDoubleClick(el, 'choices')}>
                     {choices.map((choice, i) => <li key={i}>{choice}</li>)}
                   </ol>
-                )}
-                {el.answer && (
-                  <span className="quiz-answer">
+                ))}
+                {elementInlineField(el, 'answer') || (el.answer && (
+                  <span className="quiz-answer" {...elementDoubleClick(el, 'answer')}>
                     {en ? 'Answer' : '정답'}: {el.answer}
                   </span>
-                )}
+                ))}
               </div>
             );
           }
           return (
             <div key={el.id} {...common} className={`sheet-element ${el.type}${cls}`}>
               {handles}
-              <strong>{el.title}</strong>
-              {el.body.split(/\n+/).map((line, i) => <p key={i}>{line}</p>)}
+              {elementInlineField(el, 'title')
+                || <strong {...elementDoubleClick(el, 'title')}>{el.title}</strong>}
+              {elementInlineField(el, 'body', true)
+                || el.body.split(/\n+/).map((line, i) => (
+                  <p key={i} {...elementDoubleClick(el, 'body')}>{line}</p>))}
             </div>
           );
         })}
