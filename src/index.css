@@ -2992,3 +2992,133 @@ html { scrollbar-gutter: stable; }
 }
 .publish-hint { margin: 12px 0 0; }
 .publish-panel { margin: 0 0 18px; padding: 0 0 18px; border-top: 0; border-bottom: 2.5px dashed var(--stamp); }
+
+/* ============================================================
+   미리보기 도구줄 위계 정리 (2026-12-15, frontend-design 기준)
+   칠판 편집실에서 지면이 주인공이고 도구줄은 조용해야 한다.
+   강조는 도장 빨강 '발행' 하나뿐. 자주 쓰는 편집(템플릿·신문 설정)은
+   종이색, 보기 조절은 분필 윤곽만, 덜 쓰는 기능은 '더보기' 종이 메뉴로
+   접는다. 그룹 상자·라벨·점선은 쓰지 않는다.
+   ============================================================ */
+.preview-tools {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: 8px 18px; row-gap: 8px;
+}
+.tool-cluster {
+  display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.tool-cluster-end { margin-left: auto; }
+.preview-tools .tool-ghost,
+.preview-tools .tool-solid,
+.preview-tools .publish-toolbar-btn,
+.preview-tools .tool-select {
+  height: 38px; min-height: 38px; padding: 0 14px;
+  font-size: 14.5px; line-height: 1; white-space: nowrap;
+  border-radius: 8px; box-shadow: none;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+/* 보기 조절: 분필 윤곽만, 배경 없음 */
+.preview-tools .tool-ghost {
+  background: transparent; color: var(--chalk);
+  border: 1.5px solid rgba(255, 253, 240, .38); font-weight: 500;
+}
+.preview-tools .tool-ghost:hover:not(:disabled) {
+  border-color: rgba(255, 253, 240, .75); background: rgba(255, 253, 240, .07);
+}
+/* 선택 상태: 종이색으로 채워 한눈에 */
+.preview-tools .tool-ghost.on {
+  background: var(--chalk); color: var(--ink);
+  border-color: var(--chalk); font-weight: 700;
+}
+.preview-tools .tool-select {
+  width: auto; min-width: 0; padding-right: 8px;
+  background: transparent; color: var(--chalk);
+  border: 1.5px solid rgba(255, 253, 240, .38);
+}
+.preview-tools .tool-select option { color: var(--ink); background: var(--paper); }
+.preview-tools .zoom-tools { display: inline-flex; gap: 0; }
+.preview-tools .zoom-tools .tool-ghost { border-radius: 0; margin-left: -1.5px; padding: 0 11px; }
+.preview-tools .zoom-tools .tool-ghost:first-child { border-radius: 8px 0 0 8px; margin-left: 0; }
+.preview-tools .zoom-tools .tool-ghost:last-child { border-radius: 0 8px 8px 0; }
+/* 자주 쓰는 편집: 종이색 실선 */
+.preview-tools .tool-solid {
+  background: var(--paper); color: var(--ink);
+  border: 1.5px solid var(--ink); font-weight: 700;
+}
+.preview-tools .tool-solid:hover:not(:disabled) { background: #f3ecd7; }
+.preview-tools .tool-solid.on {
+  background: var(--pencil); border-color: var(--ink);
+}
+/* 발행: 유일한 색 강조(도장 빨강) */
+.preview-tools .publish-toolbar-btn {
+  background: var(--stamp); color: #fff;
+  border: 1.5px solid var(--stamp); font-weight: 700; padding: 0 20px;
+}
+.preview-tools .publish-toolbar-btn:hover:not(:disabled) { background: #a93226; }
+.preview-tools .publish-toolbar-btn:disabled {
+  background: rgba(255, 253, 240, .12); color: rgba(255, 253, 240, .5);
+  border-color: rgba(255, 253, 240, .22);
+}
+.preview-tools .preview-close { margin-left: 0; }
+/* 더보기: 종이 메뉴 카드 */
+.tool-more { position: relative; display: inline-flex; }
+.tool-menu {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 60;
+  display: flex; flex-direction: column; min-width: 248px; padding: 6px;
+  background: var(--paper); color: var(--ink);
+  border: 1.5px solid var(--ink); border-radius: 10px;
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, .3);
+}
+.tool-menu-item, .tool-menu-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  width: 100%; min-height: 40px; padding: 0 10px;
+  font-size: 14.5px; text-align: left; white-space: nowrap;
+}
+.tool-menu-item {
+  background: transparent; color: var(--ink);
+  border: none; border-radius: 7px; box-shadow: none; font-weight: 500;
+}
+.tool-menu-item:hover:not(:disabled) { background: #f3ecd7; transform: none; }
+.tool-menu-item:disabled { color: var(--muted); opacity: .55; }
+.tool-menu-check { font-weight: 700; color: var(--pen-blue); font-size: 13px; }
+.tool-menu-key { color: var(--muted); font-size: 12.5px; }
+.tool-menu-sep { height: 1px; margin: 5px 4px; background: rgba(34, 48, 42, .18); }
+.tool-menu-seg { display: inline-flex; }
+.tool-menu-seg button {
+  height: 30px; min-height: 30px; padding: 0 10px; font-size: 13px;
+  background: transparent; color: var(--ink); box-shadow: none;
+  border: 1.5px solid rgba(34, 48, 42, .4); border-radius: 0; margin-left: -1.5px;
+}
+.tool-menu-seg button:first-child { border-radius: 7px 0 0 7px; margin-left: 0; }
+.tool-menu-seg button:last-child { border-radius: 0 7px 7px 0; }
+.tool-menu-seg button.on { background: var(--ink); color: var(--chalk); font-weight: 700; }
+.tool-menu-seg button:hover:not(:disabled) { transform: none; }
+/* 빈 구석 안내: 상자 없이 작은 한 줄 */
+.fill-suggest {
+  gap: 6px; padding: 2px 2px 0; margin-bottom: 10px;
+  border: none; background: transparent; font-size: 13.5px;
+  color: rgba(255, 253, 240, .85);
+}
+.fill-suggest > span { flex: 0 1 auto; }
+.fill-suggest button {
+  height: 30px; min-height: 30px; padding: 0 10px; font-size: 13px;
+  background: transparent; color: var(--chalk);
+  border: 1.5px solid rgba(255, 253, 240, .35); border-radius: 999px;
+}
+.fill-suggest button:hover:not(:disabled) {
+  border-color: rgba(255, 253, 240, .75); background: rgba(255, 253, 240, .07);
+}
+.fill-suggest .fill-suggest-close {
+  border-color: transparent; padding: 0 6px; font-size: 16px;
+  color: rgba(255, 253, 240, .65);
+}
+@media (max-width: 760px) {
+  .preview-tools { gap: 8px; }
+  .tool-cluster { flex: 1 1 100%; }
+  .tool-cluster-end { margin-left: 0; }
+  .tool-cluster-end .tool-solid, .tool-cluster-end .publish-toolbar-btn { flex: 1 1 auto; }
+  .tool-menu { min-width: min(260px, calc(100vw - 36px)); }
+}
+.preview-tools .tool-title {
+  color: rgba(255, 253, 240, .85); font-size: 15px; font-weight: 700;
+}

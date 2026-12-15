@@ -3561,42 +3561,37 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     return (
       <main>
         <div className="row no-print preview-tools archive-tools">
-          <span className="tool-group" role="group" aria-label="보기">
-            <span className="tool-group-label">보기</span>
-            <label>크기
-              <select value={size} onChange={(e) => setArchiveSize(e.target.value)}
-                title="이번 인쇄에만 적용되는 지면 크기예요">
-                <option value="A2">A2 대판</option>
-                <option value="A3">A3 벽신문</option>
-                <option value="A4">A4</option>
-              </select>
-            </label>
+          <span className="tool-cluster" role="group" aria-label="보기">
+            <select className="tool-ghost tool-select" value={size}
+              onChange={(e) => setArchiveSize(e.target.value)} aria-label="지면 크기"
+              title="이번 인쇄에만 적용되는 지면 크기예요">
+              <option value="A2">A2 대판</option>
+              <option value="A3">A3 벽신문</option>
+              <option value="A4">A4</option>
+            </select>
           </span>
-          {archive !== 'all' && archiveRecord && (
-            <span className="tool-group" role="group" aria-label="편집">
-              <span className="tool-group-label">편집</span>
-              <button type="button" aria-expanded={archiveSettingsOpen}
-                className={`template-toggle${archiveSettingsOpen ? ' on' : ''}`}
-                title="이 호의 제호·테마·요소·발행 정보를 옆 패널에서 바꾸면 지면에 바로 반영돼요"
-                onClick={() => {
-                  if (!archiveSettingsOpen) openSettings(mergedRecord, archive);
-                  setArchiveSettingsOpen((v) => !v);
-                }}>신문 설정</button>
-              <button onClick={() => openIssueEdit(archive)}
-                title={`제${archive}호 기사를 편집해요`}>기사 편집하기</button>
-            </span>
-          )}
-          <span className="tool-group tool-group-end" role="group" aria-label="내보내기">
-            <span className="tool-group-label">내보내기</span>
-            <button className="primary" onClick={() => window.print()}
+          <span className="tool-cluster tool-cluster-end">
+            {archive !== 'all' && archiveRecord && (
+              <>
+                <button type="button" aria-expanded={archiveSettingsOpen}
+                  className={`tool-solid${archiveSettingsOpen ? ' on' : ''}`}
+                  title="이 호의 제호·테마·요소·발행 정보를 옆 패널에서 바꾸면 지면에 바로 반영돼요"
+                  onClick={() => {
+                    if (!archiveSettingsOpen) openSettings(mergedRecord, archive);
+                    setArchiveSettingsOpen((v) => !v);
+                  }}>신문 설정</button>
+                <button type="button" className="tool-solid"
+                  onClick={() => openIssueEdit(archive)}
+                  title={`제${archive}호 기사를 편집해요`}>기사 편집하기</button>
+              </>
+            )}
+            <button type="button" className="tool-ghost" onClick={() => window.print()}
               title={archive === 'all'
                 ? `제${sheets[0]?.issue}호부터 ${sheets.length}개 호를 호마다 새 쪽으로 인쇄해요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`
                 : `인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`}>
               인쇄 · PDF 저장
             </button>
-          </span>
-          <span className="tool-group tool-group-plain" role="group" aria-label="기타">
-            <button className="preview-close" onClick={closeArchive}
+            <button type="button" className="tool-ghost preview-close" onClick={closeArchive}
               title="열었던 화면으로 돌아가요">닫기</button>
           </span>
         </div>
@@ -4404,6 +4399,21 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
   const [printMode, setPrintMode] = useState('print'); // print | screen
   const [exportBusy, setExportBusy] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false); // 도구줄 '더보기' 메뉴
+  const moreRef = useRef(null);
+  useEffect(() => {
+    if (!moreOpen) return undefined;
+    const onDoc = (e) => {
+      if (moreRef.current && !moreRef.current.contains(e.target)) setMoreOpen(false);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') setMoreOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreOpen]);
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
   const undoStackRef = useRef([]);
   const redoStackRef = useRef([]);
@@ -4883,19 +4893,19 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
   return (
     <main className={printMode === 'screen' ? 'print-screen' : 'print-paper'}>
       <div className="row no-print preview-tools">
-        <span className="tool-group" role="group" aria-label="보기">
-          <span className="tool-group-label">보기</span>
-          <label>크기
-            <select value={size} onChange={(e) => setSize(e.target.value)}
-              title="이번 인쇄에만 적용되는 지면 크기예요">
-              <option value="A2">A2 대판</option>
-              <option value="A3">A3 벽신문</option>
-              <option value="A4">A4</option>
-            </select>
-          </label>
+        {/* 도구줄 위계: 보기(옅게) · 자주 쓰는 편집(종이색) · 더보기(접음)
+            · 발행(도장 빨강 하나만 강조) · 닫기(옅게). 그룹 상자·라벨 없음. */}
+        <span className="tool-cluster" role="group" aria-label="보기">
+          <select className="tool-ghost tool-select" value={size}
+            onChange={(e) => setSize(e.target.value)} aria-label="지면 크기"
+            title="이번 인쇄에만 적용되는 지면 크기예요">
+            <option value="A2">A2 대판</option>
+            <option value="A3">A3 벽신문</option>
+            <option value="A4">A4</option>
+          </select>
           {isOwner && (
             <button type="button" role="switch" aria-checked={includePending}
-              className={`pending-toggle${includePending ? ' on' : ''}`}
+              className={`tool-ghost tool-toggle${includePending ? ' on' : ''}`}
               title="검토 중 기사를 배지와 흐림으로 구분해 함께 봐요. 인쇄·PDF와 학생용 신문 보기에는 승인 기사만 나가요"
               onClick={() => setIncludePending((v) => !v)}>
               검토 중 포함{pending.length > 0 ? ` (${pending.length})` : ''}
@@ -4903,63 +4913,97 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
           )}
           {isOwner && (
             <span className="zoom-tools" role="group" aria-label="지면 확대 축소">
-              <button type="button" title="축소"
+              <button type="button" className="tool-ghost" title="축소" aria-label="축소"
                 onClick={() => setZoomMode(Math.max(0.4, Math.round((effectiveZoom - 0.1) * 10) / 10))}>−</button>
-              <button type="button" className={zoomMode === 'fit' ? 'on' : ''}
+              <button type="button" className={`tool-ghost${zoomMode === 'fit' ? ' on' : ''}`}
                 title="화면 너비에 맞춤" onClick={() => setZoomMode('fit')}>
                 맞춤 {Math.round(effectiveZoom * 100)}%
               </button>
-              <button type="button" title="확대"
+              <button type="button" className="tool-ghost" title="확대" aria-label="확대"
                 onClick={() => setZoomMode(Math.min(1.5, Math.round((effectiveZoom + 0.1) * 10) / 10))}>+</button>
             </span>
           )}
         </span>
-        {isOwner && (
-          <span className="tool-group" role="group" aria-label="편집">
-            <span className="tool-group-label">편집</span>
-            <button type="button" aria-expanded={galleryOpen}
-              className={`template-toggle${galleryOpen ? ' on' : ''}`}
-              title="면을 고르고 템플릿 예시를 눌러 그 면 지면 구성을 바꿔요. 기사 클릭은 속성 조절, 더블클릭은 바로 편집, 점 손잡이 끌기는 순서 변경, 사진 모서리 끌기는 크기 조절이에요"
-              onClick={() => { setSettingsOpen(false); setGalleryOpen((v) => !v); }}>
-              템플릿
-            </button>
-            <button type="button" aria-expanded={settingsOpen}
-              className={`template-toggle${settingsOpen ? ' on' : ''}`}
-              title="제호·테마·요소·발행 정보를 옆 패널에서 바꾸면 지면에 바로 반영돼요"
-              onClick={() => (settingsOpen ? closeSettingsPanel() : openSettingsPanel())}>
-              신문 설정
-            </button>
-            <button type="button" role="switch" aria-checked={roomSettingsNow.pageFill}
-              className={`pending-toggle${roomSettingsNow.pageFill ? ' on' : ''}`}
-              title="단 균형과 세로 맞춤으로 면 아래 빈 구석을 줄여요"
-              onClick={togglePageFill}>
-              면 채우기
-            </button>
-            <button type="button" disabled={historyCounts.undo === 0} onClick={undo}
-              title="실행 취소 (Ctrl+Z)">↩ 취소</button>
-            <button type="button" disabled={historyCounts.redo === 0} onClick={redo}
-              title="다시 실행 (Ctrl+Shift+Z)">↪ 다시</button>
-          </span>
-        )}
-        <span className="tool-group tool-group-end" role="group" aria-label="내보내기">
-          <span className="tool-group-label">내보내기</span>
-          <label>PDF
-            <select value={printMode} onChange={(e) => setPrintMode(e.target.value)}
-              title="인쇄용은 여백을 두고, 화면용은 여백을 줄여 PDF로 저장해요">
-              <option value="print">인쇄용</option>
-              <option value="screen">화면용</option>
-            </select>
-          </label>
-          <button type="button" disabled={exportBusy} onClick={exportPng}
-            title="승인 기사만 담긴 1면을 PNG 이미지로 저장해요">
-            {exportBusy ? 'PNG 만드는 중…' : 'PNG 저장'}
-          </button>
-          <button type="button" onClick={printSheet}
-            title={`승인 기사만 인쇄해요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`}>
-            인쇄 · PDF 저장
-          </button>
+        <span className="tool-cluster tool-cluster-end">
           {isOwner && (
-            <button type="button" className="primary publish-toolbar-btn"
+            <>
+              <button type="button" aria-expanded={galleryOpen}
+                className={`tool-solid${galleryOpen ? ' on' : ''}`}
+                title="면을 고르고 템플릿 예시를 눌러 그 면 지면 구성을 바꿔요. 기사 클릭은 속성 조절, 더블클릭은 바로 편집, 점 손잡이 끌기는 순서 변경, 사진 모서리 끌기는 크기 조절이에요"
+                onClick={() => { setSettingsOpen(false); setGalleryOpen((v) => !v); }}>
+                템플릿
+              </button>
+              <button type="button" aria-expanded={settingsOpen}
+                className={`tool-solid${settingsOpen ? ' on' : ''}`}
+                title="제호·테마·요소·발행 정보를 옆 패널에서 바꾸면 지면에 바로 반영돼요"
+                onClick={() => (settingsOpen ? closeSettingsPanel() : openSettingsPanel())}>
+                신문 설정
+              </button>
+            </>
+          )}
+          <span className="tool-more" ref={moreRef}>
+            <button type="button" className={`tool-ghost${moreOpen ? ' on' : ''}`}
+              aria-expanded={moreOpen} aria-haspopup="menu"
+              title="면 채우기, 실행 취소, 내보내기"
+              onClick={() => setMoreOpen((v) => !v)}>
+              더보기 ▾
+            </button>
+            {moreOpen && (
+              <span className="tool-menu" role="menu">
+                {isOwner && (
+                  <>
+                    <button type="button" role="menuitemcheckbox"
+                      aria-checked={roomSettingsNow.pageFill}
+                      className="tool-menu-item"
+                      title="단 균형과 세로 맞춤으로 면 아래 빈 구석을 줄여요"
+                      onClick={togglePageFill}>
+                      <span>면 채우기</span>
+                      <span className="tool-menu-check" aria-hidden="true">
+                        {roomSettingsNow.pageFill ? '켜짐' : '꺼짐'}
+                      </span>
+                    </button>
+                    <button type="button" role="menuitem" className="tool-menu-item"
+                      disabled={historyCounts.undo === 0}
+                      onClick={() => { setMoreOpen(false); undo(); }}>
+                      <span>실행 취소</span><span className="tool-menu-key">Ctrl+Z</span>
+                    </button>
+                    <button type="button" role="menuitem" className="tool-menu-item"
+                      disabled={historyCounts.redo === 0}
+                      onClick={() => { setMoreOpen(false); redo(); }}>
+                      <span>다시 실행</span><span className="tool-menu-key">Ctrl+Shift+Z</span>
+                    </button>
+                    <span className="tool-menu-sep" aria-hidden="true" />
+                  </>
+                )}
+                <span className="tool-menu-row">
+                  <span>PDF 종류</span>
+                  <span className="tool-menu-seg" role="group" aria-label="PDF 종류">
+                    <button type="button" aria-pressed={printMode === 'print'}
+                      className={printMode === 'print' ? 'on' : ''}
+                      title="여백을 두고 인쇄해요"
+                      onClick={() => setPrintMode('print')}>인쇄용</button>
+                    <button type="button" aria-pressed={printMode === 'screen'}
+                      className={printMode === 'screen' ? 'on' : ''}
+                      title="여백을 줄여 화면용 PDF로 저장해요"
+                      onClick={() => setPrintMode('screen')}>화면용</button>
+                  </span>
+                </span>
+                <button type="button" role="menuitem" className="tool-menu-item"
+                  disabled={exportBusy}
+                  title="승인 기사만 담긴 1면을 PNG 이미지로 저장해요"
+                  onClick={() => { setMoreOpen(false); exportPng(); }}>
+                  <span>{exportBusy ? 'PNG 만드는 중…' : 'PNG 저장'}</span>
+                </button>
+                <button type="button" role="menuitem" className="tool-menu-item"
+                  title={`승인 기사만 인쇄해요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`}
+                  onClick={() => { setMoreOpen(false); printSheet(); }}>
+                  <span>인쇄 · PDF 저장</span>
+                </button>
+              </span>
+            )}
+          </span>
+          {isOwner && (
+            <button type="button" className="publish-toolbar-btn"
               disabled={publishBusy || articles === null || approved.length === 0}
               onClick={publishNext}
               title={approved.length === 0
@@ -4970,24 +5014,18 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
                     + (pending.length > 0
                       ? `. 검토 중 ${pending.length}건은 이 호에 남고 다음 호 지면에는 나오지 않아요`
                       : '')}>
-              {publishBusy ? '발행 중…' : `제${room.issue}호 발행`}
+              {publishBusy ? '발행 중…' : '발행'}
             </button>
           )}
-        </span>
-        {onClose && (
-          <span className="tool-group tool-group-plain" role="group" aria-label="기타">
-            <button className="preview-close" onClick={onClose}
+          {onClose && (
+            <button type="button" className="tool-ghost preview-close" onClick={onClose}
               title="열었던 화면으로 돌아가요">닫기</button>
-          </span>
-        )}
+          )}
+        </span>
       </div>
       {showFillSuggest && (
         <div className="fill-suggest no-print" role="status">
-          <span>
-            마지막 면 아래가 많이 비어요
-            (약 {Math.round(lastPageFill.slack * 100)}%).
-            요소를 넣거나 사진 앨범으로 채워 보세요.
-          </span>
+          <span>마지막 면이 약 {Math.round(lastPageFill.slack * 100)}% 비어요.</span>
           <button type="button" onClick={() => addFillElement('notice')}>+ 알림 박스</button>
           <button type="button" onClick={() => addFillElement('weather')}>+ 날씨 칸</button>
           <button type="button" onClick={() => addFillElement('quote')}>+ 한마디</button>
@@ -5000,7 +5038,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
             }}>사진 앨범으로</button>
           <button type="button" className="fill-suggest-close"
             onClick={() => setFillSuggestDismissed(true)}
-            title="이 제안 숨기기">숨기기</button>
+            title="이 제안 숨기기" aria-label="이 제안 숨기기">×</button>
         </div>
       )}
       <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
@@ -5145,13 +5183,15 @@ function PublicView({ pubId = '' }) {
   return (
     <main>
       <div className="row no-print preview-tools">
-        <span className="hint">
+        <span className="tool-title">
           {pub.name || '우리반 신문'} 제{pub.issue}호
         </span>
-        <button className="primary" onClick={() => window.print()}
+        <span className="tool-cluster tool-cluster-end">
+        <button type="button" className="tool-solid" onClick={() => window.print()}
           title={`인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`}>
           인쇄 · PDF 저장
         </button>
+        </span>
       </div>
       <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
       <Sheet room={pub} issue={String(pub.issue)} date={pub.date || ''} size={size}
