@@ -2980,3 +2980,15 @@ html { scrollbar-gutter: stable; }
 }
 .published-link-actions button { min-height: 40px; padding: 0 16px; font-size: 15px; font-weight: 700; }
 .published-link-box .invite-link { margin: 10px 0; }
+
+/* 발행 버튼은 미리보기 내보내기 그룹에만: 도장 빨강, 도구줄 높이 통일 */
+.preview-tools .tool-group .publish-toolbar-btn {
+  background: var(--stamp); color: #fff; border-color: var(--stamp);
+  font-weight: 700; white-space: nowrap;
+}
+.preview-tools .tool-group .publish-toolbar-btn:disabled {
+  background: rgba(255, 253, 240, .14); color: rgba(255, 253, 240, .55);
+  border-color: rgba(255, 253, 240, .25);
+}
+.publish-hint { margin: 12px 0 0; }
+.publish-panel { margin: 0 0 18px; padding: 0 0 18px; border-top: 0; border-bottom: 2.5px dashed var(--stamp); }

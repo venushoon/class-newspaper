@@ -469,7 +469,7 @@ async function fetchIssueApprovedArticles(code, issue, noPublished = false) {
     .sort(byOrder);
 }
 
-// 현재 호 발행 공통 흐름: 기사 검토에서만 실행한다.
+// 현재 호 발행 공통 흐름: 미리보기에서만 실행한다.
 // 검토 중 기사 경고와 확인 창을 거치고, publicIssues 공개본을 분할 생성한 뒤
 // 기자실 문서에 pubId를 포함한 발행 기록을 남기고 다음 호를 연다.
 // 취소·호수 오류면 null, 성공하면 { record, data }를 돌려준다.
@@ -487,7 +487,7 @@ async function publishIssue(room, articles, ownerUid, showToast) {
   const warn = pendingCount > 0
     ? `\n검토 중 기사 ${pendingCount}건은 제${currentIssue}호에 남고 다음 호 지면에는 나오지 않아요.`
     : '';
-  if (!confirm(`제${currentIssue}호를 발행하고 제${nextIssue}호를 시작할까요?${warn}`)) return null;
+  if (!confirm(`승인 기사 ${approvedArticles.length}건으로 제${currentIssue}호를 발행하고 제${nextIssue}호를 시작할까요?${warn}`)) return null;
   const snapSettings = settingsOf(room);
   const baseRecord = {
     issue: currentIssue, date: room.date,
@@ -932,6 +932,8 @@ export default function App() {
   // 미리보기를 연 곳(신문 목록/기사 검토)을 기억해 닫으면 그 화면으로 돌아간다.
   const [previewFrom, setPreviewFrom] = useState('papers');
   const [teacherMount, setTeacherMount] = useState(0);
+  // 미리보기에서 발행하면 신문 목록으로 돌아가 학부모 링크 패널을 띄운다.
+  const [lastPublished, setLastPublished] = useState(null);
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
 
   // 로그인 상태를 구독한다. 학부모 공개 화면에서는 로그인 없이 열람한다.
@@ -1105,7 +1107,7 @@ export default function App() {
           onRoomDeleted={handleRoomDeleted}
           onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
           showToast={showToast}
-          initialTab={previewFrom}
+          initialTab={previewFrom} initialLastPublished={lastPublished}
           goPreview={(from) => {
             setPreviewFrom(from === 'articles' ? 'articles' : 'papers');
             setPreviewNonce(Date.now()); setView('preview');
@@ -1116,6 +1118,10 @@ export default function App() {
         <Preview key={previewNonce || 'preview'} room={room} authUser={authUser}
           showToast={showToast}
           onRoomChange={(data) => setRoom((r) => ({ ...r, ...data }))}
+          onPublished={(record) => {
+            setLastPublished(record); setPreviewFrom('papers');
+            setTeacherMount((n) => n + 1); setView('teacher');
+          }}
           onClose={() => { setTeacherMount((n) => n + 1); setView('teacher'); }} />
       )}
       </ErrorBoundary>
@@ -2602,7 +2608,7 @@ async function saveCurrentRoomSettings({ room, form: f, onRoomChange, showToast,
   } finally { setBusy(false); }
 }
 
-function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, initialArchive, initialTab, onRoomDeleted }) {
+function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, initialArchive, initialTab, initialLastPublished, onRoomDeleted }) {
   const [articles, setArticles] = useState([]);
   const [studentsText, setStudentsText] = useState('');
   const [geminiKey, setGeminiKeyState] = useState(getGeminiKey());
@@ -2641,7 +2647,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [archiveSnapshots, setArchiveSnapshots] = useState({}); // 호수 -> 발행 스냅샷
   const migratedRoomRef = useRef('');
   const [qrModal, setQrModal] = useState(null); // {title,big,note,link} QR 크게 보기 창
-  const [lastPublished, setLastPublished] = useState(null); // {issue, date} 방금 발행한 호
+  const [lastPublished, setLastPublished] = useState(initialLastPublished || null); // 방금 발행한 호
   const isTeacherAccount = Boolean(authUser && !authUser.isAnonymous);
   // 구글 계정이 이 기자실의 주인일 때만 편집 화면을 연다.
   const loggedIn = Boolean(room && isTeacherAccount && room.ownerUid === authUser.uid);
@@ -3218,20 +3224,6 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     await saveStudentsList(
       students.filter((_, i) => i !== idx),
       `'${students[idx]}' 학생을 명단에서 지웠어요.`);
-  };
-
-  // 현재 호를 발행 기록으로 남기고 다음 호를 시작한다. 코드·명단은 그대로.
-  // 발행 실행 버튼은 기사 검토에만 둔다(중복 방지).
-  const publishNext = async () => {
-    setBusy(true);
-    try {
-      const result = await publishIssue(room, articles || [], authUser.uid, showToast);
-      if (!result) return;
-      onRoomChange(result.data);
-      setLastPublished(result.record);
-      showToast(`제${result.record.issue}호를 발행했어요. 학부모용 링크를 복사해 보내세요.`);
-    } catch (e) { showToast(`발행 실패: ${e.message}`); }
-    finally { setBusy(false); }
   };
 
   // pubId가 없는 구형 발행호에 새 학부모 공개본을 만든다.
@@ -3924,25 +3916,13 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             </div>
           )}
         {!isPastEdit && (
-          <div className="publish-panel">
-            <button className="primary big publish-btn"
-              disabled={busy || counts.approved === 0} onClick={publishNext}>
-              제{currentIssue}호 발행하고 다음 호 시작
-            </button>
-            <p className="hint">
-              {counts.approved === 0
-                ? '승인된 기사가 있어야 발행할 수 있어요. 기사에 승인 도장을 먼저 찍어 주세요.'
-                : `승인 기사 ${counts.approved}건이 제${currentIssue}호로 발행돼요.`
-                  + (counts.pending > 0
-                    ? ` 검토 중 ${counts.pending}건은 이 호에 남고 다음 호 지면에는 나오지 않아요.`
-                    : '')
-                  + ' 발행하면 학부모용 링크를 바로 복사할 수 있어요.'}
-            </p>
-            {lastPublished && (
-              <PublishedLinkBox room={room} record={lastPublished}
-                showToast={showToast} onClose={() => setLastPublished(null)} />
-            )}
-          </div>
+          <p className="hint publish-hint">
+            {counts.approved === 0
+              ? '승인된 기사가 있어야 발행할 수 있어요. 기사에 승인 도장을 먼저 찍어 주세요.'
+              : `승인 기사 ${counts.approved}건`
+                + (counts.pending > 0 ? ` · 검토 중 ${counts.pending}건` : '')
+                + ' — 발행은 미리보기 화면에서 지면을 보고 해요.'}
+          </p>
         )}
       </section>
 
@@ -4031,6 +4011,13 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         </section></main>
       )}
       {tab === 'papers' && (
+        <>
+        {lastPublished && (
+          <div className="publish-panel">
+            <PublishedLinkBox room={room} record={lastPublished}
+              showToast={showToast} onClose={() => setLastPublished(null)} />
+          </div>
+        )}
         <PaperList room={room} roomSettings={roomSettings}
           currentIssue={currentIssue} publishedIssues={publishedIssues}
           publicViews={publicViews}
@@ -4046,6 +4033,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           createPublicLink={createPublicLink}
           setArchive={(v) => openArchive(v, 'papers')} includeCurrent={includeCurrent}
           setIncludeCurrent={setIncludeCurrent} duplicatePastIssue={duplicatePastIssue} />
+        </>
       )}
       {tab === 'ai' && (
         <main className="teacher-panel"><section className="card side-card">
@@ -4389,7 +4377,7 @@ function TemplateGallery({ targetPage, setTargetPage, pageCount, pageLayouts, on
 }
 
 /* ---------------- 지면 미리보기 · 인쇄 ---------------- */
-function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
+function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished }) {
   const [articles, setArticles] = useState(null); // null=불러오는 중
   const [size, setSize] = useState(sizeOf(room.size));
   // 승인 전 미리보기는 기자실 주인(선생님 구글 계정)만 켤 수 있다.
@@ -4415,6 +4403,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
   const [wrapWidth, setWrapWidth] = useState(0);
   const [printMode, setPrintMode] = useState('print'); // print | screen
   const [exportBusy, setExportBusy] = useState(false);
+  const [publishBusy, setPublishBusy] = useState(false);
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
   const undoStackRef = useRef([]);
   const redoStackRef = useRef([]);
@@ -4690,6 +4679,27 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
     else window.print();
   };
 
+  // 발행은 미리보기에서만 한다. 지면을 보고 결정하고, 발행하면
+  // 신문 목록으로 돌아가 학부모 링크 패널이 뜬다. 지난호 미리보기에는
+  // 발행 버튼이 없다(이 화면은 현재 호 전용이다).
+  const publishNext = async () => {
+    if (publishBusy || approved.length === 0) return;
+    if (settingsOpen) {
+      showToast('신문 설정을 저장하거나 닫은 뒤 발행해 주세요.');
+      return;
+    }
+    setPublishBusy(true);
+    try {
+      const result = await publishIssue(
+        { ...room, ...(tplOverride || {}) }, articles || [], authUser.uid, showToast);
+      if (!result) return;
+      onRoomChange?.(result.data);
+      showToast(`제${result.record.issue}호를 발행했어요. 학부모용 링크를 복사해 보내세요.`);
+      onPublished?.(result.record);
+    } catch (e) { showToast(`발행 실패: ${e.message}`); }
+    finally { setPublishBusy(false); }
+  };
+
   // 드래그로 바꾼 순서를 저장한다. 보이는 기사(승인만/검토 중 포함)의
   // 자리(slot)에 새 순서를 끼워 넣고 호 전체를 0,10,20…으로 renumber해
   // 숨은 기사(반려·미포함 검토 중)의 상대 위치는 그대로 둔다.
@@ -4944,10 +4954,25 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange }) {
             title="승인 기사만 담긴 1면을 PNG 이미지로 저장해요">
             {exportBusy ? 'PNG 만드는 중…' : 'PNG 저장'}
           </button>
-          <button className="primary" onClick={printSheet}
+          <button type="button" onClick={printSheet}
             title={`승인 기사만 인쇄해요. 인쇄 창에서 용지 크기를 ${size}로 맞추고 'PDF로 저장', 배경 그래픽 켜기, 여백 최소로 고르세요`}>
             인쇄 · PDF 저장
           </button>
+          {isOwner && (
+            <button type="button" className="primary publish-toolbar-btn"
+              disabled={publishBusy || articles === null || approved.length === 0}
+              onClick={publishNext}
+              title={approved.length === 0
+                ? '승인된 기사가 있어야 발행할 수 있어요. 기사 검토에서 승인 도장을 먼저 찍어 주세요'
+                : settingsOpen
+                  ? '신문 설정을 저장하거나 닫은 뒤 발행해 주세요'
+                  : `승인 기사 ${approved.length}건으로 제${room.issue}호를 발행하고 다음 호를 시작해요`
+                    + (pending.length > 0
+                      ? `. 검토 중 ${pending.length}건은 이 호에 남고 다음 호 지면에는 나오지 않아요`
+                      : '')}>
+              {publishBusy ? '발행 중…' : `제${room.issue}호 발행`}
+            </button>
+          )}
         </span>
         {onClose && (
           <span className="tool-group tool-group-plain" role="group" aria-label="기타">
