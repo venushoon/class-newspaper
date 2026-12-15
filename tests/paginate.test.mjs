@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   paginateArticles, layoutOf, elementsOf, elementWidthPct, elementCssVars,
+  pageLayoutsOf, applyTemplateToLayouts, templateOf,
 } from '../src/lib.js';
 
 const article = (i, chars = 300) => ({
@@ -118,4 +119,43 @@ test('요소 색·테두리는 정규화되고 옛 요소는 기본값 유지', 
   assert.equal(bad.radius, null);
   assert.equal(elementCssVars({ borderStyle: 'none' })['--el-border-width'], '0px');
   assert.equal(elementCssVars({ borderStyle: 'double' })['--el-border-width'], '4px');
+});
+
+test('템플릿은 고른 면에만 적용되고 다른 면은 그대로다', () => {
+  const current = pageLayoutsOf({ templateFirst: 'classic', templateRest: 'classic' });
+  const next = applyTemplateToLayouts(current, 0, templateOf('kids'));
+  assert.equal(next[0].template, 'kids');
+  assert.equal(next[1].template, 'classic');
+  const lay = layoutOf({ pageLayouts: next });
+  assert.deepEqual([0, 1, 2, 3].map((i) => lay.sideFor(i).template.id),
+    ['kids', 'classic', 'classic', 'classic']);
+  // 2면에 적용해도 1면은 그대로, 3면부터는 2면(마지막 저장 면)을 따른다.
+  const next2 = applyTemplateToLayouts(next, 1, templateOf('photo-album'));
+  const lay2 = layoutOf({ pageLayouts: next2 });
+  assert.deepEqual([0, 1, 2, 3].map((i) => lay2.sideFor(i).template.id),
+    ['kids', 'photo-album', 'photo-album', 'photo-album']);
+  // 배열보다 뒤 면을 고르면 중간 면은 마지막 면 설정을 잇는다.
+  const next3 = applyTemplateToLayouts(next, 2, templateOf('briefs'));
+  assert.deepEqual(next3.map((e) => e.template), ['kids', 'classic', 'briefs']);
+});
+
+test('면별 배열이 1개만 저장돼 있어도 1면 템플릿이 전 면에 새지 않는다', () => {
+  // 옛 데이터: pageLayouts 1개 + 파생 필드. 2면부터는 파생 필드로 복원된다.
+  const restored = pageLayoutsOf({
+    pageLayouts: [{ template: 'kids', density: 'roomy', columns: 2 }],
+    templateFirst: 'kids', templateRest: 'classic',
+    densityRest: 'normal', columnsRest: 2,
+  });
+  assert.deepEqual(restored.map((e) => e.template), ['kids', 'classic']);
+  // 파생 필드가 없으면 2면부터는 기본값으로 채워진다.
+  const padded = pageLayoutsOf({
+    pageLayouts: [{ template: 'kids', density: 'roomy', columns: 2 }],
+  });
+  assert.deepEqual(padded.map((e) => e.template), ['kids', 'classic']);
+  // 1개짜리 배열에 직접 1면 템플릿을 바꿔도 2면부터는 옛 템플릿을 지킨다.
+  const next = applyTemplateToLayouts(
+    [{ template: 'kids', density: 'roomy', columns: 2 }], 0, templateOf('modern'));
+  const lay = layoutOf({ pageLayouts: next });
+  assert.deepEqual([0, 1, 2].map((i) => lay.sideFor(i).template.id),
+    ['modern', 'kids', 'kids']);
 });

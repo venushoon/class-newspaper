@@ -403,9 +403,21 @@ const sanitizePageLayout = (entry) => {
   };
 };
 // 저장 형태({template: id, density, columns} 배열)로 정규화한다.
+// 배열은 최소 2개(1면, 2면부터)를 보장한다. 1개만 저장된 옛 데이터는
+// 없는 면이 마지막 면을 따르는 규칙 때문에 1면 템플릿이 모든 면에
+// 적용돼 버리므로, 2면부터 항목을 옛 파생 필드(templateRest 등)에서
+// 복원하고 없으면 기본값으로 채운다.
 export function pageLayoutsOf(src) {
   if (Array.isArray(src?.pageLayouts) && src.pageLayouts.length > 0) {
-    return src.pageLayouts.slice(0, MAX_PAGE_LAYOUTS).map(sanitizePageLayout);
+    const layouts = src.pageLayouts.slice(0, MAX_PAGE_LAYOUTS)
+      .map(sanitizePageLayout);
+    if (layouts.length === 1) {
+      layouts.push(sanitizePageLayout({
+        template: src?.templateRest,
+        density: src?.densityRest, columns: src?.columnsRest,
+      }));
+    }
+    return layouts;
   }
   return [
     sanitizePageLayout({
@@ -415,6 +427,22 @@ export function pageLayoutsOf(src) {
       template: src?.templateRest, density: src?.densityRest, columns: src?.columnsRest,
     }),
   ];
+}
+// 템플릿을 고른 면에만 적용한 새 배열을 만든다. 다른 면 항목은 그대로
+// 두고, 배열은 최소 2개(1면, 2면부터)를 보장해 1면 템플릿이 나머지
+// 면까지 따라가지 않게 한다. 고른 면이 배열보다 뒤면 중간 면은 마지막
+// 면 설정을 이어받는다.
+export function applyTemplateToLayouts(layouts, pageIdx, tpl) {
+  const current = (Array.isArray(layouts) && layouts.length > 0
+    ? layouts : pageLayoutsOf(null)).map(sanitizePageLayout);
+  const next = [...current];
+  while (next.length < Math.max(2, pageIdx + 1)) {
+    next.push({ ...next[next.length - 1] });
+  }
+  next[pageIdx] = sanitizePageLayout({
+    template: tpl?.id, density: tpl?.density, columns: tpl?.columns,
+  });
+  return next;
 }
 // 렌더·쪽 나눔용: 면 번호로 그 면 설정을 꺼낸다(없는 면은 마지막 면).
 export function layoutOf(src) {

@@ -16,7 +16,8 @@ import {
   getGeminiKey, setGeminiKey, polishWithGemini, paginateArticles,
   photoSizeOf, hasManualPhotoSize, PHOTO_SIZE_MIN, PHOTO_SIZE_MAX,
   photoPosOf, hasManualPhotoPos, photoWidthOf, photoSideWidthOf,
-  densityOf, columnsOf, layoutOf, pageLayoutsOf, TEMPLATES, templateOf, hasTemplate,
+  densityOf, columnsOf, layoutOf, pageLayoutsOf, applyTemplateToLayouts,
+  TEMPLATES, templateOf, hasTemplate,
   titleScaleOf, articleSpanOf, photoStyleOf, photoFilterCss, PHOTO_FILTERS,
   THEMES, themeOf, MASTHEAD_FONTS, ELEMENT_TYPES, ELEMENT_SPANS, elementWidthPct,
   ELEMENT_COLOR_PRESETS, ELEMENT_BORDER_STYLES, elementCssVars,
@@ -157,8 +158,8 @@ const settingsOf = (room) => {
     acceptingArticles: room?.acceptingArticles !== false,
     pageLayouts,
     // 옛 필드는 면별 배열에서 파생해 함께 저장한다(규칙 게시 전 폴백·구형 호환).
-    densityFirst: first.density, columnsFirst: first.columns,
-    densityRest: rest.density, columnsRest: rest.columns,
+    densityFirst: first.density, columnsFirst: columnsOf(first.columns),
+    densityRest: rest.density, columnsRest: columnsOf(rest.columns),
     templateFirst: first.template, templateRest: rest.template,
     ...designOf(room),
   };
@@ -2682,9 +2683,9 @@ async function saveCurrentRoomSettings({ room, form: f, onRoomChange, showToast,
     publisher: f.publisher.trim().slice(0, 60),
     editorName: f.editorName.trim().slice(0, 40),
     editorNote: f.editorNote.trim().slice(0, 1000),
-    densityFirst: layouts[0].density, columnsFirst: layouts[0].columns,
+    densityFirst: layouts[0].density, columnsFirst: columnsOf(layouts[0].columns),
     densityRest: (layouts[1] || layouts[0]).density,
-    columnsRest: (layouts[1] || layouts[0]).columns,
+    columnsRest: columnsOf((layouts[1] || layouts[0]).columns),
     templateFirst: layouts[0].template,
     templateRest: (layouts[1] || layouts[0]).template,
     pageLayouts: layouts, ...designOf(f),
@@ -3254,10 +3255,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         language: fullRec.language || roomSettings.language,
         pageLayouts: layouts,
         templateFirst: layouts[0].template,
-        densityFirst: layouts[0].density, columnsFirst: layouts[0].columns,
+        densityFirst: layouts[0].density, columnsFirst: columnsOf(layouts[0].columns),
         templateRest: (layouts[1] || layouts[0]).template,
         densityRest: (layouts[1] || layouts[0]).density,
-        columnsRest: (layouts[1] || layouts[0]).columns,
+        columnsRest: columnsOf((layouts[1] || layouts[0]).columns),
         ...designOf(fullRec),
       };
       try {
@@ -3661,9 +3662,9 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       publisher: f.publisher.trim().slice(0, 60),
       editorName: f.editorName.trim().slice(0, 40),
       editorNote: f.editorNote.trim().slice(0, 1000),
-      densityFirst: layouts[0].density, columnsFirst: layouts[0].columns,
+      densityFirst: layouts[0].density, columnsFirst: columnsOf(layouts[0].columns),
       densityRest: (layouts[1] || layouts[0]).density,
-      columnsRest: (layouts[1] || layouts[0]).columns,
+      columnsRest: columnsOf((layouts[1] || layouts[0]).columns),
       templateFirst: layouts[0].template,
       templateRest: (layouts[1] || layouts[0]).template,
       pageLayouts: layouts, ...designOf(f),
@@ -4843,10 +4844,10 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
       const layoutValues = {
         pageLayouts: layouts,
         templateFirst: layouts[0].template,
-        densityFirst: layouts[0].density, columnsFirst: layouts[0].columns,
+        densityFirst: layouts[0].density, columnsFirst: columnsOf(layouts[0].columns),
         templateRest: (layouts[1] || layouts[0]).template,
         densityRest: (layouts[1] || layouts[0]).density,
-        columnsRest: (layouts[1] || layouts[0]).columns,
+        columnsRest: columnsOf((layouts[1] || layouts[0]).columns),
       };
       snapRoom = Object.fromEntries(roomFields.map((k) => [
         k, k === 'elements' ? settings.elements
@@ -5100,21 +5101,23 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
     } catch (e) { showToast(`사진 크기 변경 실패: ${e.message}`); }
   };
 
-  const applyTemplate = async (tpl) => {
+  // pageIdxOverride: 빈 구석 제안처럼 갤러리 선택 면이 아닌 면에 바로
+  // 적용할 때 쓴다. 상태 변경(setGalleryTargetPage)은 비동기라 그 값을
+  // 읽으면 이전 선택 면에 적용돼 버린다.
+  const applyTemplate = async (tpl, pageIdxOverride = null) => {
     pushHistory({ roomFields: LAYOUT_KEYS });
-    const pageIdx = galleryTargetPage;
+    const pageIdx = pageIdxOverride ?? galleryTargetPage;
     const current = settingsOf({ ...room, ...(tplOverride || {}) }).pageLayouts;
-    const next = [...current];
-    // 고른 면까지 배열을 늘린다. 중간 면은 마지막 면 설정을 그대로 잇는다.
-    while (next.length <= pageIdx) next.push({ ...next[next.length - 1] });
-    next[pageIdx] = { template: tpl.id, density: tpl.density, columns: tpl.columns };
+    // 고른 면만 바꾸고 다른 면은 그대로 둔다. 배열 최소 2개를 보장해
+    // 1면 템플릿이 나머지 면까지 따라가지 않는다.
+    const next = applyTemplateToLayouts(current, pageIdx, tpl);
     const data = {
       pageLayouts: next,
       templateFirst: next[0].template,
-      densityFirst: next[0].density, columnsFirst: next[0].columns,
-      templateRest: (next[1] || next[0]).template,
-      densityRest: (next[1] || next[0]).density,
-      columnsRest: (next[1] || next[0]).columns,
+      densityFirst: next[0].density, columnsFirst: columnsOf(next[0].columns),
+      templateRest: next[1].template,
+      densityRest: next[1].density,
+      columnsRest: columnsOf(next[1].columns),
     };
     setTplOverride((prev) => ({ ...(prev || {}), ...data }));
     try {
@@ -5451,7 +5454,7 @@ function Preview({ room, authUser, showToast, onClose, onRoomChange, onPublished
             title="마지막 면을 활동사진 앨범 템플릿으로 바꿔요"
             onClick={() => {
               setGalleryTargetPage(pageCount - 1);
-              applyTemplate(templateOf('photo-album'));
+              applyTemplate(templateOf('photo-album'), pageCount - 1);
             }}>사진 앨범으로</button>
           <button type="button" className="fill-suggest-close"
             onClick={() => setFillSuggestDismissed(true)}
@@ -5815,6 +5818,15 @@ function Sheet({
   // 발행 스냅샷이 있으면 그 호 설정으로, 없으면(현재 호·옛 호) 기자실 설정으로 그린다.
   const snap = snapshot ? snapshotOf(snapshot) : {};
   const effRoom = { ...room, ...snap };
+  if (snapshot) {
+    // 발행 스냅샷에 없는 레이아웃 필드는 현재 기자실 설정을 물려받지
+    // 않는다. 옛 호(면별 배열 없이 templateFirst/Rest만 있는 호)가
+    // 지금 호 템플릿으로 그려지는 것을 막는다.
+    for (const key of ['pageLayouts', 'templateFirst', 'templateRest',
+      'densityFirst', 'densityRest', 'columnsFirst', 'columnsRest']) {
+      if (!(key in snap)) delete effRoom[key];
+    }
+  }
   const paperName = snap.name || room.name;
   const size = sizeOf(sizeProp || snap.size || room.size);
   const settings = settingsOf(effRoom);
