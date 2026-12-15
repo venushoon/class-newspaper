@@ -19,6 +19,7 @@ import {
   densityOf, columnsOf, layoutOf, pageLayoutsOf, TEMPLATES, templateOf, hasTemplate,
   titleScaleOf, articleSpanOf, photoStyleOf, photoFilterCss, PHOTO_FILTERS,
   THEMES, themeOf, MASTHEAD_FONTS, ELEMENT_TYPES, ELEMENT_SPANS, elementWidthPct,
+  ELEMENT_COLOR_PRESETS, ELEMENT_BORDER_STYLES, elementCssVars,
   elementsOf, designOf, pageFillOf,
 } from './lib.js';
 
@@ -2238,6 +2239,32 @@ function sortedSheetElements(elements) {
 function ElementPropertyFields({ draft, onChange, onSave, onDelete, busy = false }) {
   const set = (patch) => onChange({ ...draft, ...patch });
   const label = ELEMENT_TYPES.find(([k]) => k === draft.type)?.[1] || '요소';
+  const isDivider = draft.type === 'divider';
+  // 지금 색 조합과 같은 스와치만 선택 표시. 직접 고르면 표시가 풀린다.
+  const presetOn = (p) => (isDivider
+    ? (draft.borderColor || '') === p.borderColor
+    : (draft.bgColor || '') === p.bgColor
+      && (draft.borderColor || '') === p.borderColor
+      && (draft.textColor || '') === p.textColor);
+  const applyPreset = (p) => set(isDivider
+    ? { borderColor: p.borderColor }
+    : { bgColor: p.bgColor, borderColor: p.borderColor, textColor: p.textColor });
+  const colorRow = (key, text, fallback) => (
+    <div className="element-color-row" key={key}>
+      <strong>{text}</strong>
+      <input type="color" aria-label={`${text} 직접 고르기`}
+        value={draft[key] || fallback}
+        onChange={(e) => set({ [key]: e.target.value })} />
+      <span className="element-color-hex">
+        {draft[key] ? draft[key].toUpperCase() : '기본'}
+      </span>
+      {draft[key] ? (
+        <button type="button" className="element-color-reset"
+          title={`${text}을(를) 테마 기본색으로 되돌려요`}
+          onClick={() => set({ [key]: '' })}>기본으로</button>
+      ) : null}
+    </div>
+  );
   return (
     <div className="element-property">
       <p className="hint">
@@ -2274,6 +2301,55 @@ function ElementPropertyFields({ draft, onChange, onSave, onDelete, busy = false
           )}
         </>
       )}
+      <div className="element-style">
+        <div className="element-preset-row" role="group" aria-label="색 조합">
+          <strong>색 조합</strong>
+          {ELEMENT_COLOR_PRESETS.map((p) => (
+            <button key={p.id} type="button"
+              className={`element-swatch${presetOn(p) ? ' on' : ''}`}
+              aria-pressed={presetOn(p)} aria-label={`${p.name} 색 조합`}
+              title={p.id === 'theme' ? '테마 기본색' : `${p.name} 색 조합`}
+              style={p.id === 'theme' ? undefined : {
+                background: p.bgColor, borderColor: p.borderColor,
+              }}
+              onClick={() => applyPreset(p)}>
+              {p.id === 'theme'
+                ? <span className="element-swatch-theme">기본</span>
+                : <span style={{ background: p.textColor }} />}
+            </button>
+          ))}
+        </div>
+        {!isDivider && colorRow('bgColor', '배경', '#ffffff')}
+        {colorRow('borderColor', isDivider ? '선 색' : '테두리', '#141414')}
+        {!isDivider && colorRow('textColor', '글자', '#141414')}
+        <div className="element-span-row" role="group" aria-label="테두리 모양">
+          <strong>{isDivider ? '선 모양' : '테두리'}</strong>
+          {ELEMENT_BORDER_STYLES.map(([key, text]) => (
+            <button key={key || 'default'} type="button"
+              className={(draft.borderStyle || '') === key ? 'on' : ''}
+              aria-pressed={(draft.borderStyle || '') === key}
+              title={key === '' ? '기본 모양으로 둬요' : `테두리를 ${text}으로 해요`}
+              onClick={() => set({ borderStyle: key })}>{text}</button>
+          ))}
+        </div>
+        {!isDivider && (
+          <div className="element-radius-row">
+            <strong>둥근 정도</strong>
+            <input type="range" min="0" max="28" step="1"
+              aria-label="모서리 둥근 정도"
+              value={draft.radius ?? 10}
+              onChange={(e) => set({ radius: Number(e.target.value) })} />
+            <span className="element-color-hex">
+              {draft.radius == null ? '기본' : `${draft.radius}px`}
+            </span>
+            {draft.radius != null ? (
+              <button type="button" className="element-color-reset"
+                title="둥근 정도를 기본으로 되돌려요"
+                onClick={() => set({ radius: null })}>기본으로</button>
+            ) : null}
+          </div>
+        )}
+      </div>
       <div className="element-span-row" role="group" aria-label="요소 너비">
         <strong>너비</strong>
         {ELEMENT_SPANS.map(([key, text]) => (
@@ -6000,7 +6076,7 @@ function Sheet({
             'data-element-id': elementsEditable ? el.id : undefined,
             'data-element-page': elementsEditable ? pageIdx : undefined,
             'data-element-place': elementsEditable ? place : undefined,
-            style: { flexBasis: basis, maxWidth: basis },
+            style: { flexBasis: basis, maxWidth: basis, ...elementCssVars(el) },
             title: elementsEditable
               ? '더블클릭해 바로 고쳐요'
               : undefined,

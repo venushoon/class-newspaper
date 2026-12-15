@@ -195,6 +195,47 @@ export const ELEMENT_TYPES = [
 export const ELEMENT_SPANS = [['col1', '1단'], ['col2', '2단'], ['full', '전폭']];
 export const elementSpanOf = (e) => (
   ELEMENT_SPANS.some(([k]) => k === e?.span) ? e.span : 'full');
+// 요소 색·테두리: 값이 없으면 테마 색·기본 모양을 그대로 쓴다(옛 요소 유지).
+// 색 조합 스와치는 배경·테두리·글자색을 한 번에 맞추고, 각각 직접 고를 수도 있다.
+export const ELEMENT_COLOR_PRESETS = [
+  { id: 'theme', name: '기본', bgColor: '', borderColor: '', textColor: '' },
+  { id: 'forest', name: '숲속', bgColor: '#eef6e9', borderColor: '#2e7d4f', textColor: '#17351f' },
+  { id: 'ocean', name: '바다', bgColor: '#eaf3fd', borderColor: '#1769aa', textColor: '#12365e' },
+  { id: 'sunshine', name: '햇살', bgColor: '#fff3d6', borderColor: '#e07a2f', textColor: '#3b2a12' },
+  { id: 'plum', name: '자두', bgColor: '#fdeef6', borderColor: '#a63d7c', textColor: '#3d1730' },
+  { id: 'stamp', name: '도장', bgColor: '#fdecea', borderColor: '#b3352b', textColor: '#4a1712' },
+  { id: 'paper', name: '종이', bgColor: '#fffdf0', borderColor: '#141414', textColor: '#141414' },
+  { id: 'board', name: '칠판', bgColor: '#1e3a2f', borderColor: '#1e3a2f', textColor: '#fffdf0' },
+  { id: 'mono', name: '흑백', bgColor: '#f4f4f4', borderColor: '#333333', textColor: '#111111' },
+];
+export const ELEMENT_BORDER_STYLES = [
+  ['', '기본'], ['none', '없음'], ['solid', '실선'],
+  ['dashed', '점선'], ['double', '이중선'],
+];
+const hexColorOf = (v) => (/^#[0-9a-f]{6}$/i.test(String(v || ''))
+  ? String(v).toLowerCase() : '');
+// 지면 요소에 얹을 CSS 변수. 정하지 않은 값은 변수를 만들지 않아
+// CSS 기본값(테마 색·실선 2px·둥근 10px, 구분선 이중선)이 그대로 산다.
+export function elementCssVars(e) {
+  const vars = {};
+  const bg = hexColorOf(e?.bgColor);
+  const border = hexColorOf(e?.borderColor);
+  const text = hexColorOf(e?.textColor);
+  if (bg) vars['--el-bg'] = bg;
+  if (border) vars['--el-border'] = border;
+  if (text) vars['--el-text'] = text;
+  const style = ELEMENT_BORDER_STYLES.some(([k]) => k && k === e?.borderStyle)
+    ? e.borderStyle : '';
+  if (style) {
+    vars['--el-border-style'] = style;
+    vars['--el-border-width'] = style === 'none' ? '0px'
+      : style === 'double' ? '4px' : '2px';
+  }
+  if (e?.radius != null && Number.isFinite(Number(e.radius))) {
+    vars['--el-radius'] = `${Math.round(clampNum(e.radius, 0, 28, 10))}px`;
+  }
+  return vars;
+}
 export function elementWidthPct(e, columns = 2) {
   const manual = Number(e?.widthPct);
   if (Number.isFinite(manual) && manual > 0) {
@@ -223,6 +264,15 @@ export function elementsOf(src) {
       // 면 안 위치: top은 기사 위, bottom은 기사 아래. 옛 요소는 top 유지.
       // 빈 구석 채우기로 넣는 요소는 bottom이라 마지막 면 아래 빈 곳에 앉는다.
       place: e.place === 'bottom' ? 'bottom' : 'top',
+      // 색·테두리: 비어 있으면 테마 기본값. elements 목록 안 값이라
+      // 규칙의 목록 검증 범위 안이다(별도 규칙 변경 불필요).
+      bgColor: hexColorOf(e.bgColor),
+      borderColor: hexColorOf(e.borderColor),
+      textColor: hexColorOf(e.textColor),
+      borderStyle: ELEMENT_BORDER_STYLES.some(([k]) => k && k === e.borderStyle)
+        ? e.borderStyle : '',
+      radius: e.radius != null && Number.isFinite(Number(e.radius))
+        ? Math.round(clampNum(e.radius, 0, 28, 10)) : null,
       page: Math.min(39, Math.max(0, Math.round(Number(e.page) || 0))),
       order: Number.isFinite(Number(e.order)) ? Number(e.order) : i * 10,
     })).sort((a, b) => a.page - b.page

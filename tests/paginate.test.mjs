@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  paginateArticles, layoutOf, elementsOf, elementWidthPct,
+  paginateArticles, layoutOf, elementsOf, elementWidthPct, elementCssVars,
 } from '../src/lib.js';
 
 const article = (i, chars = 300) => ({
@@ -84,4 +84,38 @@ test('1단 요소 둘은 나란히 앉아 전폭 둘보다 예산을 덜 쓴다'
   const none = paginateArticles(articles, 'A3', layoutOf({}));
   assert.ok(quiz[0].budget < none[0].budget - 80,
     `퀴즈 예산 ${quiz[0].budget} vs 없음 ${none[0].budget}`);
+});
+
+test('요소 색·테두리는 정규화되고 옛 요소는 기본값 유지', () => {
+  const [styled, legacy, bad] = elementsOf({ elements: [
+    {
+      id: 's1', type: 'notice', title: '알림', body: '내용', page: 0, order: 0,
+      bgColor: '#EEF6E9', borderColor: '#2e7d4f', textColor: '#17351f',
+      borderStyle: 'dashed', radius: 99,
+    },
+    { id: 's2', type: 'notice', title: '옛 요소', body: '내용', page: 0, order: 10 },
+    {
+      id: 's3', type: 'divider', title: '', body: '', page: 0, order: 20,
+      bgColor: 'red', borderStyle: 'wavy', radius: 'x',
+    },
+  ] });
+  assert.equal(styled.bgColor, '#eef6e9');
+  assert.equal(styled.borderStyle, 'dashed');
+  assert.equal(styled.radius, 28);
+  assert.deepEqual(elementCssVars(styled), {
+    '--el-bg': '#eef6e9', '--el-border': '#2e7d4f', '--el-text': '#17351f',
+    '--el-border-style': 'dashed', '--el-border-width': '2px',
+    '--el-radius': '28px',
+  });
+  // 옛 요소는 변수가 없어 테마 기본색·모양 그대로다.
+  assert.equal(legacy.bgColor, '');
+  assert.equal(legacy.borderStyle, '');
+  assert.equal(legacy.radius, null);
+  assert.deepEqual(elementCssVars(legacy), {});
+  // 잘못된 값은 기본값으로 떨어진다.
+  assert.equal(bad.bgColor, '');
+  assert.equal(bad.borderStyle, '');
+  assert.equal(bad.radius, null);
+  assert.equal(elementCssVars({ borderStyle: 'none' })['--el-border-width'], '0px');
+  assert.equal(elementCssVars({ borderStyle: 'double' })['--el-border-width'], '4px');
 });
