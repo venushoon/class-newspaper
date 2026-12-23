@@ -51,11 +51,13 @@ rules_version = '2';
 //   무효가 되고 방·기사는 그대로다. 매핑은 목록 조회를 차단하고 단건
 //   조회만 로그인 후 허용한다. 중복은 매핑 문서가 이미 있으면 다른 방
 //   주인의 생성/수정이 거부되어 막힌다.
-// - 한계: rooms/{code} get과 승인 기사 읽기는 signedIn()(익명 로그인 포함)으로
-//   제한하지만, 익명 로그인은 누구나 만들 수 있어 참여번호 대입을 막는
-//   효과는 작다. 참여번호를 알면 명단과 승인 기사를 읽을 수 있고, 학생
-//   이름만으로 본인 확인은 안 되며 제출 횟수 제한이 없다. 우리 학급
-//   전용이라는 전제의 설계다. 참여번호가 새면 참여 안내에서 바꾸면 된다.
+// - 학생 입장 기록: 학생은 참여번호와 이름으로 rooms/{code}/members/{uid}를
+//   남겨야 방 정보·승인 기사를 읽고 기사를 낼 수 있다. 기록의 번호가 방의
+//   현재 참여번호와 같을 때만 유효하므로, 번호를 바꾸면 옛 번호로 들어온
+//   사람은 모두 끊긴다. 참여번호만 알아서는 명단을 읽을 수 없다.
+// - 한계: 참여번호와 명단의 이름을 함께 알면 그 이름으로 들어올 수 있고(본인
+//   확인 아님), 제출 횟수 제한이 없다. 우리 학급 전용이라는 전제의 설계다.
+//   참여번호가 새면 참여 안내에서 바꾸면 된다.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -71,6 +73,17 @@ service cloud.firestore {
     }
     function isOwner(code) {
       return signedIn() && roomData(code).get('ownerUid', '') == request.auth.uid;
+    }
+    // 지금 참여번호로 들어온 학생인지 본다. 입장 기록의 번호를 방의 현재
+    // 번호와 비교하므로, 참여번호를 바꾸면 옛 입장 기록은 모두 무효가 된다.
+    function joinedWith(code, joinCode) {
+      return signedIn() && joinCode is string && joinCode.size() >= 4
+        && exists(/databases/$(database)/documents/rooms/$(code)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/rooms/$(code)/members/$(request.auth.uid))
+          .data.get('joinCode', '') == joinCode;
+    }
+    function isMember(code) {
+      return joinedWith(code, roomData(code).get('joinCode', ''));
     }
     function publicIssueData(pubId) {
       return get(/databases/$(database)/documents/publicIssues/$(pubId)).data;
@@ -391,8 +404,12 @@ service cloud.firestore {
     // 학생 입장만 가능하고 ownerUid가 없으면 교사 관리는 할 수 없다).
     // 학생 입장은 아래 joinCodes 매핑의 참여번호로 한다.
     match /rooms/{code} {
-      // 코드로 방을 찾는 용도. 익명/구글 로그인 완료 후에만 읽는다(위 한계 참고).
-      allow get: if signedIn();
+      // 방 주인과, 지금 참여번호로 들어온 학생만 읽는다. 없는 문서 조회는
+      // 새 방 번호가 비었는지 확인하는 선생님에게만 허용한다.
+      allow get: if (resource == null && googleSignedIn())
+        || (resource != null && signedIn()
+          && (resource.data.get('ownerUid', '') == request.auth.uid
+            || joinedWith(code, resource.data.get('joinCode', ''))));
       // 내 방 목록: ownerUid가 내 uid인 방만 목록으로 조회할 수 있다.
       // 앱 쿼리는 where('ownerUid','==',내 uid)여야 한다.
       allow list: if signedIn() && resource.data.get('ownerUid', '') == request.auth.uid;
@@ -426,6 +443,24 @@ service cloud.firestore {
         allow delete: if isOwner(code);
       }
 
+      // 학생 입장 기록. 문서 ID는 본인 uid다. 지금 참여번호와 같고 이름이
+      // 명단에 있을 때만 남길 수 있다. 공용 태블릿에서 다른 학생이 들어오거나
+      // 참여번호가 바뀌어 다시 들어오면 같은 문서를 고쳐 쓴다.
+      match /members/{uid} {
+        allow get: if signedIn() && (request.auth.uid == uid || isOwner(code));
+        allow list, delete: if isOwner(code);
+        allow create, update: if signedIn() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['joinCode', 'name', 'joinedAt'])
+          && request.resource.data.keys().hasAll(['joinCode', 'name', 'joinedAt'])
+          && request.resource.data.joinCode is string
+          && request.resource.data.joinCode.size() >= 4
+          && request.resource.data.joinCode == roomData(code).get('joinCode', '')
+          && request.resource.data.name is string
+          && request.resource.data.name in roomData(code).get('students', [])
+          && request.resource.data.joinedAt == request.time
+          && roomData(code).get('status', 'open') == 'open';
+      }
+
       // 발행 스냅샷(로고·요소 포함 그 호 설정): 방 주인만 읽고 쓴다.
       // 학생·학부모에게는 공개본(publicIssues)으로만 나간다.
       match /issueSnapshots/{issueId} {
@@ -436,16 +471,16 @@ service cloud.firestore {
       }
 
       match /articles/{articleId} {
-        // 승인 기사는 로그인 후(익명/구글) 읽기 허용. 검토 중·반려는 방 주인과
+        // 승인 기사는 지금 참여번호로 들어온 학생에게 허용. 검토 중·반려는 방 주인과
         // 제출한 본인(uid 일치)만 읽는다. 본인 목록 쿼리는 where('uid','==',내 uid)여야 한다.
-        allow get, list: if (signedIn() && resource.data.get('status', '') == 'approved')
-          || isOwner(code)
+        allow get, list: if isOwner(code)
+          || (resource.data.get('status', '') == 'approved' && isMember(code))
           || (signedIn()
             && resource.data.get('uid', '') != ''
             && resource.data.get('uid', '') == request.auth.uid);
         // 학생 제출 또는 교사의 '현재 호로 복사'
         allow create: if (
-            signedIn()
+            isMember(code)
             && roomData(code).get('status', 'open') == 'open'
             && roomData(code).get('acceptingArticles', true) == true
             && request.resource.data.status == 'pending'
@@ -472,6 +507,7 @@ service cloud.firestore {
           && resource.data.get('status', '') == 'rejected'
           && request.resource.data.status == 'pending'
           && request.resource.data.author == resource.data.get('author', '')
+          && isMember(code)
           && roomData(code).get('status', 'open') == 'open'
           && roomData(code).get('acceptingArticles', true) == true
           && validResubmission(code, resource.data, request.resource.data);

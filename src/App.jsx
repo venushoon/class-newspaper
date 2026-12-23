@@ -51,7 +51,8 @@ const asArray = (v) => (Array.isArray(v) ? v : []);
 const normalizeRoster = (list) => [...new Set(
   asArray(list)
     .filter((n) => typeof n === 'string')
-    .map((n) => n.trim().slice(0, 20))
+    // 이름 속 공백도 하나로 맞춘다. 학생 입장 이름과 규칙이 글자 그대로 비교한다.
+    .map((n) => n.trim().replace(/\s+/g, ' ').slice(0, 20).trim())
     .filter(Boolean),
 )].slice(0, 200);
 const studentsOf = (room) => normalizeRoster(room?.students);
@@ -213,11 +214,19 @@ async function setRoomJoinCode({ roomId, ownerUid, nextCode, prevCode }) {
   return next;
 }
 
-// 학생 입장용 기자실 조회: 참여번호 매핑으로만 기자실을 찾는다.
+// 학생 입장: 참여번호 매핑으로 기자실을 찾고, 입장 기록(members/{내 uid})을
+// 남긴 뒤 기자실을 읽는다. 번호와 이름(명단)은 규칙이 확인하고, 기자실 읽기와
+// 기사 제출은 기록의 번호가 지금 참여번호와 같을 때만 허용된다. 그래서
+// 참여번호를 바꾸면 옛 번호로 들어온 사람의 접근이 모두 끊긴다.
 // 옛 숫자 기자실 번호로는 들어가지 않는다(옛 코드 방식 폐기).
-async function lookupRoomByJoinCode(input) {
+async function joinRoomAsStudent(input, name) {
   const code = normalizeJoinCode(input);
-  await ensureAnonymousAuth();
+  const uid = await ensureAnonymousAuth();
+  if (!uid) {
+    const err = new Error('join-no-auth');
+    err.code = 'join-no-auth';
+    throw err;
+  }
   let mapping = null;
   try {
     const snap = await getDoc(doc(db, 'joinCodes', joinCodeDocId(code)));
@@ -231,6 +240,15 @@ async function lookupRoomByJoinCode(input) {
     throw err;
   }
   if (!mapping?.roomId) return null;
+  try {
+    await setDoc(doc(db, 'rooms', mapping.roomId, 'members', uid),
+      { joinCode: code, name, joinedAt: serverTimestamp() });
+  } catch (e) {
+    if (e?.code !== 'permission-denied') throw e;
+    const err = new Error('join-denied');
+    err.code = 'join-denied';
+    throw err;
+  }
   const snap = await getDoc(doc(db, 'rooms', mapping.roomId));
   if (!snap.exists()) return null;
   const data = snap.data();
@@ -814,6 +832,13 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
           await batch.commit();
         }
       }
+      // 입장 기록에는 학생 이름이 있으므로 함께 지운다.
+      const members = await getDocs(collection(db, 'rooms', r.code, 'members'));
+      for (let i = 0; i < members.docs.length; i += 400) {
+        const batch = writeBatch(db);
+        members.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
       for (const id of ['teacher', 'claim']) {
         try { await deleteDoc(doc(db, 'rooms', r.code, 'private', id)); }
         catch { /* 읽기 차단된 잔재 문서는 남아도 기자실·기사는 지워진다 */ }
@@ -1020,6 +1045,8 @@ export default function App() {
   // 기자실 문서를 구독해 발행(호수 변경)·명단 변경이 열려 있는 화면에도 반영되게 한다.
   // rules에서 rooms get이 signedIn()이므로 인증 완료 후 구독을 시작한다.
   const roomCode = room?.code;
+  const studentNameRef = useRef('');
+  useEffect(() => { studentNameRef.current = studentName; }, [studentName]);
   useEffect(() => {
     if (hasViewParam || !db || !roomCode) return;
     let alive = true;
@@ -1030,7 +1057,13 @@ export default function App() {
         if (snap.exists()) {
           setRoom((r) => (r && r.code === roomCode ? { code: roomCode, ...snap.data() } : r));
         }
-      }, () => {});
+      }, (e) => {
+        // 선생님이 참여번호를 바꾸면 옛 번호로 들어온 학생의 읽기가 끊긴다.
+        // 쓰던 글은 초안으로 남으므로 시작 화면에서 새 번호로 다시 들어온다.
+        if (e?.code !== 'permission-denied' || !studentNameRef.current) return;
+        setRoom(null); setStudentName(''); setView('home');
+        showToast('참여번호가 바뀌었어요. 선생님께 새 번호를 받아 다시 들어와 주세요. 쓰던 글은 그대로 있어요.');
+      });
     });
     return () => { alive = false; unsub(); };
   }, [hasViewParam, roomCode]);
@@ -1329,29 +1362,19 @@ function Home({ authUser, initialCode, onRoomReady, onStudentReady, showToast, o
     if (!name) { showToast('내 이름을 입력해 주세요.'); return; }
     setBusy(true);
     try {
-      const found = await lookupRoomByJoinCode(code);
+      const found = await joinRoomAsStudent(code, name);
       if (!found) {
         showToast('그 참여번호의 기자실이 없어요. 참여번호를 다시 확인해 주세요.');
         return;
       }
-      if (found.status === 'closed') {
-        showToast('이 기자실은 닫혔어요. 선생님께 새 참여번호를 받아 주세요.');
-        return;
-      }
-      const roster = studentsOf(found);
-      if (roster.length === 0) {
-        showToast('선생님이 아직 학생 명단을 넣지 않았어요. 선생님께 알려 주세요.');
-        return;
-      }
-      const matched = roster.find((n) => n.replace(/\s+/g, ' ') === name);
-      if (!matched) {
-        showToast('명단에 없는 이름이에요. 이름을 다시 확인해 주세요.');
-        return;
-      }
-      onStudentReady(found.code, found, matched);
+      onStudentReady(found.code, found, name);
     } catch (e) {
       showToast(e?.code === 'join-code-rules'
         ? '아직 참여번호 입장이 열리지 않았어요. 선생님께 알려 주세요.'
+        : e?.code === 'join-denied'
+          ? '들어갈 수 없었어요. 선생님 명단에 있는 이름 그대로 넣었는지 확인해 주세요. 그래도 안 되면 선생님께 알려 주세요.'
+        : e?.code === 'join-no-auth'
+          ? '인터넷 연결이 불안정해요. 와이파이를 확인하고 다시 눌러 주세요.'
         : studentError(e, '입장할 수 없었어요.'));
     }
     finally { setBusy(false); }
@@ -1494,14 +1517,20 @@ function WriteArticle({ room, studentName, authUser, tab, onTabChange, showToast
       seenIssueRef.current = cur;
     }
   }, [room.issue]);
+  const saveDraftRef = useRef(null);
+  // 화면이 닫힐 때(시작 화면으로 이동·참여번호 변경) 저장을 기다리던 글을 바로 남긴다.
+  useEffect(() => () => { saveDraftRef.current?.(); }, []);
   useEffect(() => {
-    const t = setTimeout(() => {
+    const save = () => {
+      saveDraftRef.current = null;
       const data = { type, six, title, subtitle, body, photo, photoCaption, quote, useQuote, resubmitId, step };
       try { sessionStorage.setItem(draftKey, JSON.stringify(data)); }
       catch {
         try { sessionStorage.setItem(draftKey, JSON.stringify({ ...data, photo: '' })); } catch {}
       }
-    }, 500);
+    };
+    saveDraftRef.current = save;
+    const t = setTimeout(save, 500);
     return () => clearTimeout(t);
   }, [draftKey, type, six, title, subtitle, body, photo, photoCaption, quote, useQuote, resubmitId, step]);
   const chars = body.replace(/\s/g, '').length;
