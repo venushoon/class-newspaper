@@ -234,6 +234,8 @@ service cloud.firestore {
     // 학생 재제출 검증: 문서 전체가 아니라 "변경된 키"만 본다.
     // 선생님이 편집·속성·실행취소로 남긴 디자인 필드가 문서에 있어도
     // 재제출이 막히지 않게 하고, 그 필드들은 지우는 것만 허용한다.
+    // 재제출 뒤 문서에 남아 있으면 거부한다. 범위를 벗어난 값이 들어가면
+    // 선생님의 승인·반려·순서 변경이 모두 막히기 때문이다.
     function validResubmission(code, before, after) {
       return after.diff(before).affectedKeys().hasOnly([
           'type', 'title', 'subtitle', 'body', 'useQuote', 'quote',
@@ -242,6 +244,10 @@ service cloud.firestore {
           'titleScale', 'articleSpan', 'photoCropX', 'photoCropY',
           'photoCropZoom', 'photoRadius', 'photoFilter'])
         && (!('uid' in after) || after.uid == request.auth.uid)
+        && !after.keys().hasAny([
+          'rejectReason', 'photoSize', 'photoPos', 'titleScale', 'articleSpan',
+          'photoCropX', 'photoCropY', 'photoCropZoom', 'photoRadius',
+          'photoFilter'])
         && after.type in ['학급 소식', '인터뷰', '자유 기사']
         && after.title is string && after.title.size() > 0
         && after.title.size() <= 60

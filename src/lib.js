@@ -103,6 +103,17 @@ ${body}`;
   return { title: parsed.title, subtitle: parsed.subtitle || '', body: parsed.body };
 }
 
+// 발행 뒤 열 다음 호수: 지금 호수보다 크면서 아직 발행하지 않은 가장 작은
+// 호수. 이미 발행한 호수를 다시 열면 기사가 섞이고, 다시 발행할 때 옛
+// 학부모 링크가 기록에서 빠져 공개를 중단할 수 없게 된다. 없으면 null.
+export function nextOpenIssue(currentIssue, publishedIssues) {
+  const taken = new Set((publishedIssues || []).map((r) => String(r.issue)));
+  for (let n = Number(currentIssue) + 1; n <= 999; n++) {
+    if (!taken.has(String(n))) return String(n);
+  }
+  return null;
+}
+
 // ---------- 지면 자동 쪽 나눔 ----------
 // 승인 기사가 한 면을 넘으면 2면, 3면으로 자동 분배한다.
 // 실제 인쇄 면(A3/A4, 여백 10mm) 높이를 기준으로 기사 높이를 추정한다.

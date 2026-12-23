@@ -21,7 +21,7 @@ import {
   titleScaleOf, articleSpanOf, photoStyleOf, photoFilterCss, PHOTO_FILTERS,
   THEMES, themeOf, MASTHEAD_FONTS, ELEMENT_TYPES, ELEMENT_SPANS, elementWidthPct,
   ELEMENT_COLOR_PRESETS, ELEMENT_BORDER_STYLES, elementCssVars,
-  elementsOf, designOf, pageFillOf,
+  elementsOf, designOf, pageFillOf, nextOpenIssue,
 } from './lib.js';
 
 const ARTICLE_TYPES = ['학급 소식', '인터뷰', '자유 기사'];
@@ -112,15 +112,23 @@ async function writeIssueSnapshot(code, record) {
     ...(isPubId(record.pubId) ? { pubId: record.pubId } : {}),
   });
 }
+// 발행 스냅샷 문서를 읽는다. 문서가 없으면 null.
+// 로고·요소를 분리 저장한 호(hasSnapshot)인데 읽기에 실패하면 오류를 던진다.
+// 실패를 '없음'으로 넘기면 빈 로고·요소가 스냅샷과 학부모 공개본을 덮어쓴다.
+async function readIssueSnapshot(code, issue, hasSnapshot) {
+  try {
+    const snap = await getDoc(issueSnapshotRef(code, issue));
+    return snap.exists() ? snapshotOf(snap.data()) : null;
+  } catch {
+    if (!hasSnapshot) return null; // 분리 저장 전 기록: 기록에 값이 다 있다
+    throw new Error(`제${issue}호의 로고·지면 요소를 읽지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요.`);
+  }
+}
 // 기록에 로고·요소가 빠져 있으면 스냅샷 문서에서 읽어 합친다.
-// 읽기 실패(규칙 게시 전 등)면 기록 그대로 돌려준다.
 async function withIssueSnapshot(code, rec) {
   if (!rec || (rec.mastheadLogo && rec.elements?.length)) return rec;
-  try {
-    const snap = await getDoc(issueSnapshotRef(code, rec.issue));
-    if (snap.exists()) return { ...rec, ...snapshotOf(snap.data()) };
-  } catch { /* 스냅샷이 없으면 기록 기준 */ }
-  return rec;
+  const snap = await readIssueSnapshot(code, rec.issue, rec.hasSnapshot);
+  return snap ? { ...rec, ...snap } : rec;
 }
 // 기사 삭제 때 교사 메모(comments)도 함께 지운다. 남기면 규칙상
 // 나중에 지울 수도 없는 고아 문서가 된다.
@@ -236,11 +244,31 @@ function urlParam(name) {
 }
 // 인쇄 용지 크기: A2는 크롬이 이름으로 못 알아들어 mm로 직접 지정한다.
 const pageSizeCss = (size) => (size === 'A2' ? '420mm 594mm' : `${size} portrait`);
+// 지금 호수가 이미 발행한 호와 겹친 기자실(예전 버전에서 생길 수 있었다)은
+// 호수를 바꿀 때 발행했던 기사까지 딸려 가면 안 된다. 옮겨도 되는 기사만
+// 고르는 함수를 돌려주고, 겹치지 않은 보통 기자실이면 null이다.
+async function unpublishedArticleFilter(room, issue) {
+  const rec = publishedOf(room).find((r) => r.issue === String(issue));
+  if (!rec) return null;
+  const notApproved = (d) => d.data().status !== 'approved';
+  if (!isPubId(rec.pubId)) return notApproved;
+  let snap;
+  try {
+    snap = await getDocs(collection(db, 'publicIssues', rec.pubId, 'articles'));
+  } catch (e) {
+    // 옛 방식으로 공개 중단해 공개본이 지워진 호는 규칙이 읽기를 거부한다.
+    if (e?.code === 'permission-denied') return notApproved;
+    throw e;
+  }
+  const ids = new Set(snap.docs.map((d) => d.id));
+  return (d) => !ids.has(d.id);
+}
 // 호수를 바꿀 때 아직 발행 안 한 기사의 issue를 함께 옮겨 고아 기사를 막는다.
-async function moveIssueArticles(code, fromIssue, toIssue, noPublished) {
+async function moveIssueArticles(code, fromIssue, toIssue, noPublished, filter = null) {
   const col = collection(db, 'rooms', code, 'articles');
   const snap = await getDocs(noPublished ? query(col) : query(col, where('issue', '==', fromIssue)));
-  const docs = snap.docs.filter((d) => String(d.data().issue ?? fromIssue) === fromIssue);
+  const docs = snap.docs.filter((d) => String(d.data().issue ?? fromIssue) === fromIssue
+    && (!filter || filter(d)));
   for (let i = 0; i < docs.length; i += 400) {
     const batch = writeBatch(db);
     docs.slice(i, i + 400).forEach((d) => batch.update(d.ref, { issue: toIssue, teacherProof: deleteField() }));
@@ -248,8 +276,12 @@ async function moveIssueArticles(code, fromIssue, toIssue, noPublished) {
   }
   return docs.length;
 }
-async function countIssueArticles(code, issue, noPublished) {
+async function countIssueArticles(code, issue, noPublished, filter = null) {
   const col = collection(db, 'rooms', code, 'articles');
+  if (filter) {
+    const all = await getDocs(query(col, where('issue', '==', issue)));
+    return all.docs.filter(filter).length;
+  }
   const snap = await getCountFromServer(noPublished ? query(col) : query(col, where('issue', '==', issue)));
   return snap.data().count;
 }
@@ -487,7 +519,16 @@ async function publishIssue(room, articles, ownerUid, showToast) {
     showToast('현재 호수가 올바르지 않아요. 기자실 목록에서 기자실 정보의 호수를 1~998 숫자로 고쳐 주세요.');
     return null;
   }
-  const nextIssue = String(Number(currentIssue) + 1);
+  const nextIssue = nextOpenIssue(currentIssue, publishedOf(room));
+  if (!nextIssue) {
+    showToast('다음에 쓸 수 있는 호수가 없어요. 신문 설정에서 호수를 바꿔 주세요.');
+    return null;
+  }
+  // 같은 호수를 두 번 발행하면 옛 학부모 링크가 기록에서 빠져 공개를 중단할 수 없다.
+  if (publishedOf(room).some((r) => r.issue === currentIssue)) {
+    showToast(`제${currentIssue}호는 이미 발행한 호예요. 신문 설정에서 호수를 제${nextIssue}호로 바꾼 뒤 발행해 주세요.`);
+    return null;
+  }
   const approvedArticles = (articles || []).filter(
     (a) => issueOf(a, room) === currentIssue && a.status === 'approved').sort(byOrder);
   const pendingCount = (articles || []).filter(
@@ -718,13 +759,14 @@ function MyRooms({ authUser, showToast, onEnter, onDeleted, currentCode = '', on
       // 호수를 바꾸면 지금 호 기사를 새 호수로 함께 옮긴다(고아 기사 방지).
       if (issue !== currentIssue) {
         const noPublished = publishedOf(r).length === 0;
-        const n = await countIssueArticles(r.code, currentIssue, noPublished);
+        const filter = await unpublishedArticleFilter(r, currentIssue);
+        const n = await countIssueArticles(r.code, currentIssue, noPublished, filter);
         if (n > 0 && !confirm(
           `제${currentIssue}호 기사 ${n}건을 제${issue}호로 함께 옮겨요. `
           + '발행으로 호수를 올리는 게 안전해요. 그래도 바꿀까요?')) {
           return;
         }
-        await moveIssueArticles(r.code, currentIssue, issue, noPublished);
+        await moveIssueArticles(r.code, currentIssue, issue, noPublished, filter);
       }
       // 옛 teacherProof 필드가 남아 있으면 규칙이 거부하므로 함께 지운다.
       await updateDoc(doc(db, 'rooms', r.code), { ...data, teacherProof: deleteField() });
@@ -2668,10 +2710,17 @@ async function saveCurrentRoomSettings({ room, form: f, onRoomChange, showToast,
     return false;
   }
   let moveCount = 0;
+  let moveFilter = null;
   if (f.issue !== currentIssue) {
     try {
-      moveCount = await countIssueArticles(room.code, currentIssue, publishedEmpty);
-    } catch { moveCount = 0; }
+      moveFilter = await unpublishedArticleFilter(room, currentIssue);
+      moveCount = await countIssueArticles(
+        room.code, currentIssue, publishedEmpty, moveFilter);
+    } catch {
+      // 0건으로 넘기면 기사는 두고 호수만 바뀌어 기사가 화면에서 사라진다.
+      showToast('옮길 기사를 확인하지 못해 호수를 바꾸지 않았어요. 인터넷 연결을 확인하고 다시 해 주세요.');
+      return false;
+    }
     if (moveCount > 0
       && !confirm(`제${currentIssue}호 기사 ${moveCount}건을 제${f.issue}호로 함께 옮겨요. `
         + '발행으로 호수를 올리는 게 안전해요. 그래도 바꿀까요?')) return false;
@@ -2695,7 +2744,8 @@ async function saveCurrentRoomSettings({ room, form: f, onRoomChange, showToast,
   setBusy(true);
   try {
     if (f.issue !== currentIssue && moveCount > 0) {
-      await moveIssueArticles(room.code, currentIssue, f.issue, publishedEmpty);
+      await moveIssueArticles(
+        room.code, currentIssue, f.issue, publishedEmpty, moveFilter);
     }
     await updateDoc(roomRef, { ...data, teacherProof: deleteField() });
     onRoomChange(data);
@@ -2805,6 +2855,11 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const [settingsForm, setSettingsForm] = useState(null);
   const [publicViews, setPublicViews] = useState({}); // pubId -> 학부모 조회수
   const [archiveSnapshots, setArchiveSnapshots] = useState({}); // 호수 -> 발행 스냅샷
+  // 스냅샷까지 다 읽은 지난호('기자실/호수'). 이 값과 맞을 때만 편집·저장을 연다.
+  // 읽기 전에 저장하면 빈 로고·요소가 발행 스냅샷을 덮어쓴다.
+  const [archiveReady, setArchiveReady] = useState('');
+  const [archiveFailed, setArchiveFailed] = useState(false);
+  const [archiveRetry, setArchiveRetry] = useState(0);
   const migratedRoomRef = useRef('');
   const [qrModal, setQrModal] = useState(null); // {title,big,note,link} QR 크게 보기 창
   const [lastPublished, setLastPublished] = useState(initialLastPublished || null); // 방금 발행한 호
@@ -2818,6 +2873,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
   const publishedIssues = publishedOf(room);
   const publishedEmpty = publishedIssues.length === 0;
   const publishedKey = publishedIssues.map((r) => r.issue).join(',');
+  // 옛 기록이 스냅샷 문서로 옮겨지면 기록에서 로고·요소가 빠진다. 그때 열려
+  // 있던 지난호가 빈 값으로 저장되지 않게 이 값이 바뀌면 다시 읽는다.
+  const snapshotKey = publishedIssues.filter((r) => r.hasSnapshot)
+    .map((r) => r.issue).join(',');
 
   useEffect(() => {
     if (!loggedIn) return;
@@ -2954,6 +3013,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     if (!loggedIn || !archive) return;
     let alive = true;
     setArchiveLoading(true);
+    setArchiveReady(''); setArchiveFailed(false);
     const issues = archive === 'all'
       ? [...publishedIssues.map((r) => String(r.issue)),
          ...(includeCurrent ? [currentIssue] : [])]
@@ -2967,22 +3027,28 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       return [iss, snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder)];
     })).then(async (entries) => {
       // 로고·요소가 분리 저장된 호는 스냅샷 문서를 읽어 지면에 합친다.
+      let failed = false;
       const snaps = await Promise.all(issues.map(async (iss) => {
+        const rec = publishedIssues.find((r) => String(r.issue) === iss);
         try {
-          const s = await getDoc(issueSnapshotRef(room.code, iss));
-          return [iss, s.exists() ? snapshotOf(s.data()) : null];
-        } catch { return [iss, null]; }
+          return [iss, await readIssueSnapshot(room.code, iss, rec?.hasSnapshot)];
+        } catch { failed = true; return [iss, null]; }
       }));
       if (alive) {
+        setArchiveFailed(failed);
+        if (!failed) setArchiveReady(`${room.code}/${archive}`);
         setArchiveArticles(Object.fromEntries(entries));
         setArchiveSnapshots(Object.fromEntries(snaps.filter(([, v]) => v)));
         setArchiveLoading(false);
       }
     }).catch((e) => {
-      if (alive) { setArchiveLoading(false); showToast(`지난 신문 불러오기 실패: ${e.message}`); }
+      if (alive) {
+        setArchiveLoading(false); setArchiveFailed(true);
+        showToast(`지난 신문 불러오기 실패: ${e.message}`);
+      }
     });
     return () => { alive = false; };
-  }, [loggedIn, archive, includeCurrent, room?.code, currentIssue, publishedEmpty, publishedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [loggedIn, archive, archiveRetry, includeCurrent, room?.code, currentIssue, publishedEmpty, publishedKey, snapshotKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const currentJoinCode = joinCodeOf(room);
 
@@ -3212,6 +3278,8 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         + '복제 기사는 검토 중 상태로 들어가고, 제'
         + `${rec.issue}호 템플릿·색상 테마·제호·지면 요소가 현재 호에 적용돼요.`
         + (currentCount > 0 ? `\n현재 호 기사 ${currentCount}건은 지워지지 않고 뒤에 붙어요.` : ''))) return;
+      // 기사를 쓰기 전에 읽는다. 나중에 실패하면 기사만 복제된 채 남는다.
+      const fullRec = await withIssueSnapshot(room.code, rec);
       const baseOrder = Date.now();
       const payloads = source.map((a, idx) => {
         const payload = {
@@ -3256,7 +3324,6 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           return rest;
         }));
       }
-      const fullRec = await withIssueSnapshot(room.code, rec);
       const layouts = pageLayoutsOf(fullRec);
       const designData = {
         size: sizeOf(fullRec.size || room.size),
@@ -3658,9 +3725,11 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       : ' 학부모 링크가 아직 없어 이 호 지면에만 반영돼요.');
   const publicSyncFailNote = ' 다만 학부모 링크 반영에 실패했어요.'
     + ' 신문 목록에서 "공개본 다시 만들기"를 눌러 주세요.';
+  const archiveEditable = Boolean(archive && archive !== 'all'
+    && archiveReady === `${room.code}/${archive}`);
   const saveSettings = async () => {
     const f = settingsForm;
-    if (!f || !f.isPast) return;
+    if (!f || !f.isPast || !archiveEditable || f.targetIssue !== archive) return;
     if (!f.date) { showToast('발행일을 골라 주세요.'); return; }
     const name = (f.name || '').trim().slice(0, 40);
     if (!name) { showToast('신문 이름을 입력해 주세요.'); return; }
@@ -3689,7 +3758,11 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         setArchiveSnapshots((prev) => ({
           ...prev, [f.targetIssue]: snapshotOf(fullRecord),
         }));
-      } catch { /* 규칙 게시 전 폴백: 기록에 전부 남긴다 */ }
+      } catch (e) {
+        // 이미 분리 저장한 호는 기록에 남겨도 옛 스냅샷에 가려지므로 실패로 알린다.
+        if (fullRecord.hasSnapshot) throw e;
+        /* 규칙 게시 전 폴백: 기록에 전부 남긴다 */
+      }
       const nextPublished = publishedIssues.map((r) => (String(r.issue) === f.targetIssue
         ? storedRecord : r));
       await writeDoc(roomRef, { publishedIssues: nextPublished });
@@ -3767,7 +3840,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     });
     // 지난호 요소 저장: 그 호 발행 스냅샷에만 반영한다.
     const saveArchiveElements = async (elements, message, syncDraft = true) => {
-      if (!archiveRecord || !mergedRecord) return;
+      if (!archiveEditable || !archiveRecord || !mergedRecord) return;
       const nextElements = sortedSheetElements(elementsOf({ elements }));
       const fullRecord = {
         ...archiveRecord, ...designOf(mergedRecord), elements: nextElements,
@@ -3781,7 +3854,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           setArchiveSnapshots((prev) => ({
             ...prev, [archive]: snapshotOf(fullRecord),
           }));
-        } catch { /* 규칙 게시 전 폴백: 기록에 전부 남긴다 */ }
+        } catch (e) {
+          if (fullRecord.hasSnapshot) throw e;
+          /* 규칙 게시 전 폴백: 기록에 전부 남긴다 */
+        }
         const nextPublished = publishedIssues.map(
           (r) => (String(r.issue) === archive ? storedRecord : r));
         await writeDoc(roomRef, { publishedIssues: nextPublished });
@@ -3810,7 +3886,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
     // 지난호 템플릿 적용: 고른 면만 바꿔 그 호 스냅샷과 학부모
     // 공개본에 반영한다. 현재 호 기자실 설정은 건드리지 않는다.
     const applyArchiveTemplate = async (tpl) => {
-      if (!archiveRecord || !mergedRecord) return;
+      if (!archiveEditable || !archiveRecord || !mergedRecord) return;
       const pageIdx = Math.min(archiveTargetPage, archivePageCount - 1);
       const next = applyTemplateToLayouts(archiveLayouts, pageIdx, tpl);
       const data = {
@@ -3832,7 +3908,10 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
           setArchiveSnapshots((prev) => ({
             ...prev, [archive]: snapshotOf(fullRecord),
           }));
-        } catch { /* 규칙 게시 전 폴백: 기록에 전부 남긴다 */ }
+        } catch (e) {
+          if (fullRecord.hasSnapshot) throw e;
+          /* 규칙 게시 전 폴백: 기록에 전부 남긴다 */
+        }
         const nextPublished = publishedIssues.map(
           (r) => (String(r.issue) === archive ? storedRecord : r));
         await writeDoc(roomRef, { publishedIssues: nextPublished });
@@ -3846,6 +3925,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
       } finally { setBusy(false); }
     };
     const addArchiveElement = async (type) => {
+      if (!archiveEditable) return;
       if (!confirmDiscardElementDraft(archiveElementDraft, archiveSelectedElement)) return;
       setArchiveElementAddOpen(false);
       setArchiveSettingsOpen(false);
@@ -3886,6 +3966,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
             {archive !== 'all' && archiveRecord && (
               <>
                 <button type="button" aria-expanded={archiveGalleryOpen}
+                  disabled={!archiveEditable}
                   className={`tool-solid${archiveGalleryOpen ? ' on' : ''}`}
                   title="지면을 클릭해 면을 고른 뒤 템플릿을 그 면에만 적용해요"
                   onClick={() => {
@@ -3899,6 +3980,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                     setArchiveGalleryOpen((v) => !v);
                   }}>템플릿</button>
                 <button type="button" aria-expanded={archiveSettingsOpen}
+                  disabled={!archiveEditable}
                   className={`tool-solid${archiveSettingsOpen ? ' on' : ''}`}
                   title="이 호의 제호·테마·발행 정보를 옆 패널에서 바꾸면 지면에 바로 반영돼요"
                   onClick={() => {
@@ -3912,6 +3994,7 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                   }}>신문 설정</button>
                 <span className="tool-more" ref={archiveElementAddRef}>
                   <button type="button" aria-expanded={archiveElementAddOpen}
+                    disabled={!archiveEditable}
                     aria-haspopup="menu"
                     className={`tool-solid${archiveElementAddOpen ? ' on' : ''}`}
                     title="알림 박스·일정 표·날씨 칸·한마디·퀴즈 박스·구분선을 이 호 마지막 면에 넣고 바로 내용을 고쳐요"
@@ -3947,6 +4030,14 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
         </div>
         <style>{`@media print { @page { size: ${pageSizeCss(size)}; margin: 10mm; } }`}</style>
         {archiveLoading && <p className="hint no-print">신문을 불러오는 중이에요…</p>}
+        {archiveFailed && !archiveLoading && (
+          <p className="hint no-print" role="alert">
+            {archive === 'all'
+              ? '일부 호를 다 불러오지 못했어요. 로고·지면 요소가 빠져 보일 수 있으니 다시 불러온 뒤 인쇄해 주세요. '
+              : '이 호를 다 불러오지 못했어요. 로고·지면 요소가 지워지지 않게 편집을 잠갔어요. '}
+            <button type="button" onClick={() => setArchiveRetry((n) => n + 1)}>다시 불러오기</button>
+          </p>
+        )}
         <div className={`preview-layout${settingsOverride || archiveGalleryOpen
           || (archiveSelectedElement && archiveElementDraft) ? ' gallery-open' : ''}`}>
           <div className="archive-sheets preview-sheet-wrap">
@@ -3955,11 +4046,11 @@ function Teacher({ room, authUser, onLogin, onRoomChange, showToast, goPreview, 
                 size={archive === 'all' ? size
                   : (settingsOverride?.size || archiveSize || sh.snapshot?.size || size)}
                 snapshot={sh.snapshot}
-                reorderable={archive !== 'all' && Boolean(archiveRecord)}
-                onElementsChange={archive !== 'all' && archiveRecord
+                reorderable={archiveEditable && Boolean(archiveRecord)}
+                onElementsChange={archiveEditable && archiveRecord
                   ? saveArchiveElements : null}
                 selectedElementId={archive !== 'all' ? archiveElementId : null}
-                onSelectElement={archive !== 'all' ? selectArchiveElement : null}
+                onSelectElement={archiveEditable ? selectArchiveElement : null}
                 selectedPage={archiveGalleryOpen ? archiveTargetPage : null}
                 onSelectPage={archive !== 'all' && archiveRecord
                   ? setArchiveTargetPage : null}

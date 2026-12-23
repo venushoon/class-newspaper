@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   paginateArticles, layoutOf, elementsOf, elementWidthPct, elementCssVars,
-  pageLayoutsOf, applyTemplateToLayouts, templateOf,
+  pageLayoutsOf, applyTemplateToLayouts, templateOf, nextOpenIssue,
 } from '../src/lib.js';
 
 const article = (i, chars = 300) => ({
@@ -192,4 +192,11 @@ test('A4 밀도 조정으로 300자 기사 12개가 3면에 들어가고 밀도 
   // A3 벽신문 보통 밀도는 기존처럼 300자 12개가 3면 안팎이다.
   const a3 = paginateArticles(articles, 'A3', layoutOf({ size: 'A3' }));
   assert.ok(a3.length <= 3, `A3 보통 ${a3.length}면`);
+});
+
+test('발행 뒤 다음 호수는 이미 발행한 호수를 건너뛴다', () => {
+  assert.equal(nextOpenIssue('3', []), '4');
+  assert.equal(nextOpenIssue('4', [{ issue: '5' }]), '6');
+  assert.equal(nextOpenIssue('4', [{ issue: 5 }, { issue: '6' }, { issue: '2' }]), '7');
+  assert.equal(nextOpenIssue('998', [{ issue: '999' }]), null);
 });
